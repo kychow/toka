@@ -1,0 +1,16 @@
+{
+  "name": "tokenshare",
+  "version": "0.1.0",
+  "description": "Use an LLM key a teammate lent you in Slack",
+  "type": "module",
+  "bin": { "tokenshare": "./bin/tokenshare.js" },
+  "files": ["bin", "src"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "vitest run --root .. cli"
+  },
+  "dependencies": {
+    "tsx": "^4.20.0",
+    "zod": "^4.1.0"
+  }
+}
