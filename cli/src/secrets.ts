@@ -66,7 +66,11 @@ export class FileSecrets implements SecretStore {
   }
   private read(): Record<string, string> {
     if (!existsSync(this.path)) return {};
-    return JSON.parse(readFileSync(this.path, 'utf8')) as Record<string, string>;
+    try {
+      return JSON.parse(readFileSync(this.path, 'utf8')) as Record<string, string>;
+    } catch {
+      throw new Error(`${this.path} is unreadable. Delete it and log in again with a new code.`);
+    }
   }
   private write(data: Record<string, string>) {
     ensurePrivateDir(this.dir);

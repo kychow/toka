@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -89,6 +89,22 @@ describe('tokenshare login', () => {
     const t = io();
     expect(await run(['login', '--code', 'tsr_nope'], t.io)).toBe(2);
     expect(redeemCalls).toBe(0);
+  });
+
+  it('refuses plain http to anything but localhost', async () => {
+    const t = io();
+    expect(await run(['login', '--code', CODE, '--server', 'http://tokenshare.example.com'], t.io)).toBe(2);
+    expect(t.err.join('\n')).toMatch(/use https:\/\//);
+    expect(redeemCalls).toBe(0);
+  });
+
+  it('does not echo a corrupted secrets file', async () => {
+    await run(['login', '--code', CODE], io().io);
+    writeFileSync(join(home, 'secrets.json'), `{"anthropic": "${KEY}"`);
+    const t = io();
+    expect(await run(['key'], t.io)).toBe(1);
+    expect(t.all()).not.toContain(KEY);
+    expect(t.err.join('\n')).toMatch(/unreadable/);
   });
 
   it('explains when the server is unreachable', async () => {

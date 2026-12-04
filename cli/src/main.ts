@@ -150,12 +150,27 @@ function pickProvider(state: State, arg: string | undefined): Provider {
 const fmtTokens = (n: number) => (n >= 1e6 ? `${+(n / 1e6).toFixed(2)}m` : n >= 1e3 ? `${+(n / 1e3).toFixed(1)}k` : `${n}`);
 const fmtDate = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function assertSafeServer(server: string) {
+  let url: URL;
+  try {
+    url = new URL(server);
+  } catch {
+    throw new CliError(`"${server}" isn't a valid server URL.`, 2);
+  }
+  if (url.protocol === 'https:') return;
+  if (url.protocol === 'http:' && LOOPBACK.has(url.hostname)) return;
+  throw new CliError(`Refusing to send a login code to ${server}: use https:// (plain http:// is only allowed for localhost).`, 2);
+}
+
 async function login(io: Io, local: Local, args: string[]) {
   const { values } = parseArgs({ args, options: { code: { type: 'string' }, server: { type: 'string' } } });
   const code = values.code?.trim();
   if (!code) throw new CliError(`Missing --code.\n\n${USAGE}`, 2);
   if (!CODE_RE.test(code)) throw new CliError('That doesn\'t look like a login code. Copy the whole "tsr_..." code from the Slack DM.', 2);
   const server = (values.server ?? io.env.TOKENSHARE_SERVER ?? DEFAULT_SERVER).replace(/\/+$/, '');
+  assertSafeServer(server);
 
   ensurePrivateDir(local.dir);
 
