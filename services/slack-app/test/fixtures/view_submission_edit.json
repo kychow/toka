@@ -1,0 +1,38 @@
+{
+  "type": "view_submission",
+  "team": { "id": "T0CPK1H2R6G", "domain": "toka" },
+  "user": { "id": "UOWNER", "username": "sean", "name": "sean", "team_id": "T0CPK1H2R6G" },
+  "api_app_id": "A0TOKA",
+  "token": "verification-token",
+  "trigger_id": "1700000004.555.eee",
+  "view": {
+    "id": "V0EDIT",
+    "team_id": "T0CPK1H2R6G",
+    "type": "modal",
+    "callback_id": "grant_edit_modal",
+    "private_metadata": "{\"grantId\":\"{{GRANT_ID}}\"}",
+    "state": {
+      "values": {
+        "tokens": { "value": { "type": "plain_text_input", "value": "{{TOKENS}}" } },
+        "duration": { "value": { "type": "plain_text_input", "value": "1d" } },
+        "models": {
+          "value": {
+            "type": "checkboxes",
+            "selected_options": [{ "text": { "type": "plain_text", "text": "claude-haiku-5-5", "emoji": true }, "value": "claude-haiku-5-5" }]
+          }
+        }
+      }
+    },
+    "hash": "1700000004.def",
+    "title": { "type": "plain_text", "text": "Edit limits" },
+    "blocks": [],
+    "app_id": "A0TOKA",
+    "bot_id": "B0TOKA",
+    "root_view_id": "V0EDIT",
+    "previous_view_id": null,
+    "clear_on_close": false,
+    "notify_on_close": false
+  },
+  "response_urls": [],
+  "is_enterprise_install": false
+}

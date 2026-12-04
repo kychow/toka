@@ -1,0 +1,25 @@
+{
+  "type": "block_actions",
+  "user": { "id": "UOWNER", "username": "sean", "name": "sean", "team_id": "T0CPK1H2R6G" },
+  "api_app_id": "A0TOKA",
+  "token": "verification-token",
+  "container": { "type": "message", "message_ts": "1700000000.000100", "channel_id": "D0OWNER", "is_ephemeral": false },
+  "trigger_id": "1700000001.333.ccc",
+  "team": { "id": "T0CPK1H2R6G", "domain": "toka" },
+  "enterprise": null,
+  "is_enterprise_install": false,
+  "channel": { "id": "D0OWNER", "name": "directmessage" },
+  "message": { "type": "message", "subtype": "bot_message", "user": "UBOTAPP", "bot_id": "B0TOKA", "ts": "1700000000.000100", "text": "approval request", "blocks": [] },
+  "state": { "values": {} },
+  "response_url": "{{RESPONSE_URL}}",
+  "actions": [
+    {
+      "action_id": "{{ACTION_ID}}",
+      "block_id": "approval:{{GRANT_ID}}",
+      "text": { "type": "plain_text", "text": "Approve", "emoji": true },
+      "value": "{{GRANT_ID}}",
+      "type": "button",
+      "action_ts": "1700000001.000200"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 {
   "hooks": {
-    "get-hooks": "python3 -m slack_cli_hooks.hooks.get_hooks"
+    "get-hooks": "npx -q --no-install -p @slack/cli-hooks slack-cli-get-hooks",
+    "start": "pnpm --filter @tokenshare/slack-app dev"
   }
 }

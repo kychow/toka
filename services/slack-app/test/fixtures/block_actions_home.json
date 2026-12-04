@@ -1,0 +1,33 @@
+{
+  "type": "block_actions",
+  "user": { "id": "UREQ", "username": "karena", "name": "karena", "team_id": "T0CPK1H2R6G" },
+  "api_app_id": "A0TOKA",
+  "token": "verification-token",
+  "container": { "type": "view", "view_id": "V0HOME" },
+  "trigger_id": "1700000003.444.ddd",
+  "team": { "id": "T0CPK1H2R6G", "domain": "toka" },
+  "enterprise": null,
+  "is_enterprise_install": false,
+  "view": {
+    "id": "V0HOME",
+    "team_id": "T0CPK1H2R6G",
+    "type": "home",
+    "blocks": [],
+    "private_metadata": "",
+    "callback_id": "",
+    "state": { "values": {} },
+    "hash": "1700000002.abc",
+    "app_id": "A0TOKA",
+    "bot_id": "B0TOKA"
+  },
+  "actions": [
+    {
+      "action_id": "{{ACTION_ID}}",
+      "block_id": "grant:{{GRANT_ID}}",
+      "text": { "type": "plain_text", "text": "Give back", "emoji": true },
+      "value": "{{GRANT_ID}}",
+      "type": "button",
+      "action_ts": "1700000003.000400"
+    }
+  ]
+}

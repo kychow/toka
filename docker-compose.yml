@@ -1,0 +1,16 @@
+# Phase 0: Postgres only so far. LiteLLM and mock-llm join when workstreams A and E land.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: tokenshare
+      POSTGRES_PASSWORD: tokenshare
+      POSTGRES_DB: tokenshare
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tokenshare"]
+      interval: 2s
+      retries: 20
+volumes:
+  pgdata:

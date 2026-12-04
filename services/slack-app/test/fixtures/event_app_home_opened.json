@@ -1,0 +1,11 @@
+{
+  "token": "verification-token",
+  "team_id": "T0CPK1H2R6G",
+  "api_app_id": "A0TOKA",
+  "event": { "type": "app_home_opened", "user": "UREQ", "channel": "D0REQ", "tab": "home", "event_ts": "1700000002.000300" },
+  "type": "event_callback",
+  "event_id": "Ev0HOME1",
+  "event_time": 1700000002,
+  "authorizations": [{ "enterprise_id": null, "team_id": "T0CPK1H2R6G", "user_id": "UBOTAPP", "is_bot": true, "is_enterprise_install": false }],
+  "is_ext_shared_channel": false
+}

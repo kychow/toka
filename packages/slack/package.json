@@ -1,0 +1,8 @@
+{
+  "name": "@tokenshare/slack",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@slack/web-api": "^8.6.0" }
+}
