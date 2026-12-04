@@ -3,6 +3,7 @@ import { LogLevel } from '@slack/bolt';
 import { FakeKeyService } from '@tokenshare/fakes';
 import { MemoryStore, PgStore, migrate, type Store } from '@tokenshare/db';
 import type { KeyService } from '@tokenshare/contracts';
+import { startNotifier } from '@tokenshare/notifier';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { createSlackApp } from './app.ts';
@@ -23,6 +24,13 @@ if (env.DATABASE_URL) {
 } else {
   console.warn('DATABASE_URL not set: using an in-memory store; grants vanish on restart.');
   store = new MemoryStore();
+  const { url } = await startNotifier({
+    store,
+    gatewayUrl: env.GATEWAY_URL,
+    port: env.NOTIFIER_PORT,
+    log: (line) => console.log(`[notifier] ${line}`),
+  });
+  console.warn(`In-memory store: serving POST /cli/redeem at ${url} for \`tokenshare login\`.`);
 }
 
 let keys: KeyService;

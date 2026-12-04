@@ -14,6 +14,9 @@ const Env = z
     DATABASE_URL: z.string().optional(),
     TOKENSHARE_FAKE_KEYS: z.enum(['0', '1']).default('0'),
     TOKENSHARE_CLI: z.string().default('tokenshare'),
+    // Where `tokenshare login` redeems codes; served in-process when DATABASE_URL is unset.
+    NOTIFIER_PORT: z.coerce.number().int().default(8787),
+    GATEWAY_URL: z.string().default('http://localhost:4000'),
     // Must match model names in the LiteLLM proxy config.
     MODELS_ANTHROPIC: z.string().default('claude-opus-5-5,claude-sonnet-5-5,claude-haiku-5-5'),
     MODELS_OPENAI: z.string().default(''),

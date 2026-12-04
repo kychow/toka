@@ -21,6 +21,36 @@ importers:
         specifier: ^3.2.0
         version: 3.2.7(@types/node@22.20.7)(tsx@4.23.15)
 
+  cli:
+    dependencies:
+      tsx:
+        specifier: ^4.20.0
+        version: 4.23.15
+      zod:
+        specifier: ^4.1.0
+        version: 4.6.7
+
+  e2e:
+    dependencies:
+      '@slack/bolt':
+        specifier: ^5.2.0
+        version: 5.2.0(@types/express@5.0.6)(undici@8.14.1)
+      '@tokenshare/db':
+        specifier: workspace:*
+        version: link:../packages/db
+      '@tokenshare/fakes':
+        specifier: workspace:*
+        version: link:../packages/fakes
+      '@tokenshare/notifier':
+        specifier: workspace:*
+        version: link:../services/notifier
+      '@tokenshare/slack-app':
+        specifier: workspace:*
+        version: link:../services/slack-app
+      tokenshare:
+        specifier: workspace:*
+        version: link:../cli
+
   packages/contracts:
     dependencies:
       zod:
@@ -55,6 +85,22 @@ importers:
         specifier: ^8.6.0
         version: 8.6.0
 
+  services/notifier:
+    dependencies:
+      '@tokenshare/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      pg:
+        specifier: ^8.16.0
+        version: 8.23.1
+      zod:
+        specifier: ^4.1.0
+        version: 4.6.7
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.15.0
+        version: 8.23.1
+
   services/slack-app:
     dependencies:
       '@slack/bolt':
@@ -72,6 +118,9 @@ importers:
       '@tokenshare/fakes':
         specifier: workspace:*
         version: link:../../packages/fakes
+      '@tokenshare/notifier':
+        specifier: workspace:*
+        version: link:../notifier
       '@tokenshare/slack':
         specifier: workspace:*
         version: link:../../packages/slack

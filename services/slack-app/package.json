@@ -13,6 +13,7 @@
     "@tokenshare/contracts": "workspace:*",
     "@tokenshare/db": "workspace:*",
     "@tokenshare/fakes": "workspace:*",
+    "@tokenshare/notifier": "workspace:*",
     "@tokenshare/slack": "workspace:*",
     "pg": "^8.16.0",
     "zod": "^4.1.0",
