@@ -220,6 +220,22 @@ describe.each(stores)('%s', (_name, make) => {
       expect(await s.sumCountedByGrant('g1')).toBe(15);
       expect(await s.sumCountedByGrant('g3')).toBe(0);
     });
+
+    it('lists the latest usage rows where the person is requester or payer', async () => {
+      const s = await make();
+      await s.createGrant(grant());
+      const lent = usage({ at: '2026-12-02T00:00:00.000Z', grantId: 'g1', payerSlackId: 'UOWNER', counted: 7 });
+      const own = usage({ at: '2026-12-03T00:00:00.000Z', counted: 5 });
+      const latest = usage({ at: '2026-12-04T00:00:00.000Z', counted: 9 });
+      await s.recordUsage(usage({ at: '2026-12-01T00:00:00.000Z', counted: 1 }));
+      await s.recordUsage(lent);
+      await s.recordUsage(latest);
+      await s.recordUsage(own);
+      await s.recordUsage(usage({ requesterSlackId: 'UOTHER', payerSlackId: 'UOTHER', counted: 100 }));
+      expect(await s.listUsage('UREQ', 3)).toEqual([latest, own, lent]);
+      expect(await s.listUsage('UOWNER', 10)).toEqual([lent]);
+      expect(await s.listUsage('UNOBODY', 10)).toEqual([]);
+    });
   });
 
   describe('accounting', () => {

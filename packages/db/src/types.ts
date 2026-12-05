@@ -98,6 +98,8 @@ export interface Store {
   /** Sum of `counted` paid by `payerSlackId` with `at` in [from, to). */
   sumCountedByPayer(payerSlackId: string, from: Date, to: Date): Promise<number>;
   sumCountedByGrant(grantId: string): Promise<number>;
+  /** The latest `limit` usage rows where the person is requester or payer, newest first. */
+  listUsage(slackId: string, limit: number): Promise<UsageRow[]>;
 }
 
 export const defaultOwnerSettings = (ownerSlackId: string): OwnerSettings => ({

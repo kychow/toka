@@ -127,6 +127,15 @@ export class MemoryStore implements Store {
     return this.usage.filter((u) => u.grantId === grantId).reduce((sum, u) => sum + u.counted, 0);
   }
 
+  async listUsage(slackId: string, limit: number) {
+    return this.usage
+      .map((u, i) => ({ u, i }))
+      .filter(({ u }) => u.requesterSlackId === slackId || u.payerSlackId === slackId)
+      .sort((a, b) => b.u.at.localeCompare(a.u.at) || b.i - a.i)
+      .slice(0, limit)
+      .map(({ u }) => clone(u));
+  }
+
   /** Test helper: every stored value, for leak scans. */
   dump() {
     return {
