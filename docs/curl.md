@@ -7,13 +7,14 @@ pnpm dev:mock   # fake Anthropic server on :9000
 pnpm dev        # Toka on :8787, with UPSTREAM_URL=http://localhost:9000 and TOKA_ADMIN_TOKEN set in .env
 ```
 
-Set these in your shell first. Use made-up keys only: in test mode Toka accepts Anthropic keys
-starting `mock-` and refuses anything else.
+Set these in your shell first, from the repo root. Use made-up keys only: in test mode Toka accepts
+Anthropic keys starting `mock-` and refuses anything else.
 
 ```bash
 TOKA=http://localhost:8787
 MOCK=http://localhost:9000
-ADMIN="Authorization: Bearer $TOKA_ADMIN_TOKEN"   # the value from .env
+TOKA_ADMIN_TOKEN=$(grep '^TOKA_ADMIN_TOKEN=' .env | cut -d= -f2-)   # or paste the value from .env
+ADMIN="Authorization: Bearer $TOKA_ADMIN_TOKEN"
 ```
 
 Slack IDs below (`USEAN`, `UJACKY`) are placeholders. Use real member IDs from your workspace
@@ -21,7 +22,8 @@ Slack IDs below (`USEAN`, `UJACKY`) are placeholders. Use real member IDs from y
 
 ## 1. Join (setup page)
 
-Get a one-time setup link. In Slack that's `/toka join`; with the admin API:
+Get a one-time setup link. In Slack that's `/toka join`; with the admin API (add `"rejoin":true`
+for someone who has already joined, to change their settings; without it that's a 409):
 
 ```bash
 curl -s -X POST $TOKA/admin/join-codes -H "$ADMIN" -H 'content-type: application/json' \
@@ -176,13 +178,15 @@ curl -s -X POST $TOKA/admin/loans/$LOAN/deny -H "$ADMIN"      # only while pendi
 curl -s -X POST $TOKA/admin/loans/$LOAN/end -H "$ADMIN"       # status "revoked"
 ```
 
-Asking for more than the lender has left is refused at approval, like the button:
+Asking for more than the lender has left is refused at approval, like the button. Sean's limit is
+100k, so 200k never fits:
 
 ```bash
 curl -s -X POST $TOKA/admin/loans -H "$ADMIN" -H 'content-type: application/json' \
   -d '{"lender":"USEAN","borrower":"UJACKY","tokens":"200k"}'
 curl -s -X POST $TOKA/admin/loans/<id>/approve -H "$ADMIN"
-# 409 {"error":"You only have 50k left this month. Use Edit to lend less."}
+# 409 {"error":"You only have <N> left this month. Use Edit to lend less."}
+# <N> is what Sean has left at that point: 100k minus his own usage and what he has lent out
 ```
 
 ## 4. Fake server admin

@@ -50,6 +50,8 @@ No key is ever sent through Slack or written to a log.
 2. Create an app-level token with `connections:write` for Socket Mode.
 3. Set up and start:
 
+Needs Node 20.12 or newer and pnpm.
+
 ```bash
 pnpm install
 cp .env.example .env   # fill in SLACK_BOT_TOKEN, SLACK_APP_TOKEN and TOKA_SECRET (openssl rand -hex 32)
@@ -126,3 +128,7 @@ records every call, and the in-memory store or real Postgres SQL through PGlite.
   payloads, including a check that nothing key-shaped reaches Slack, acks or stored rows
 - `services/toka/test`: settings and the admin API
 - `services/mock-llm/test`: the fake server
+- `e2e/`: the whole flow from technical.md (join, borrow, approve, use, end) against the fake server
+
+`pnpm check:claude-code` runs the real Claude Code CLI against Toka and the fake server, to check
+that Claude Code works through the proxy. It never uses a real key.
