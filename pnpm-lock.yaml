@@ -79,6 +79,24 @@ importers:
         specifier: workspace:*
         version: link:../../packages/slack
 
+  services/toka:
+    dependencies:
+      '@slack/bolt':
+        specifier: ^5.2.0
+        version: 5.2.0(@types/express@5.0.6)(undici@8.14.1)
+      '@tokenshare/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@tokenshare/proxy':
+        specifier: workspace:*
+        version: link:../proxy
+      '@tokenshare/slack-app':
+        specifier: workspace:*
+        version: link:../slack-app
+      zod:
+        specifier: ^4.1.0
+        version: 4.6.7
+
 packages:
 
   '@electric-sql/pglite@0.3.16':

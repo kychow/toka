@@ -7,8 +7,10 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "dev:slack": "pnpm --filter @tokenshare/slack-app dev",
-    "dev:mock": "pnpm --filter @tokenshare/mock-llm dev"
+    "dev": "pnpm --filter @tokenshare/toka dev",
+    "start": "pnpm --filter @tokenshare/toka start",
+    "dev:mock": "pnpm --filter @tokenshare/mock-llm dev",
+    "dev:all": "pnpm --parallel --filter @tokenshare/mock-llm --filter @tokenshare/toka dev"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
