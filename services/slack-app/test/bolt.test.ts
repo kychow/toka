@@ -4,6 +4,8 @@
  * exercised end to end inside the Slack app.
  */
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { LogLevel, type Receiver, type ReceiverEvent } from '@slack/bolt';
 import { MemoryStore, sha256Hex } from '@tokenshare/db';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -348,6 +350,32 @@ describe('proxy hooks', () => {
       "You've joined Toka. You can borrow tokens with `/toka borrow`.",
       'Your Toka settings were updated.',
     ]);
+  });
+
+  it('displayName gives up after the timeout when Slack does not answer', async () => {
+    const silent = createServer(() => {});
+    await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r));
+    const { port } = silent.address() as AddressInfo;
+    const slow = createSlackApp({
+      bolt: {
+        token: 'xoxb-test',
+        receiver: new TestReceiver(),
+        tokenVerificationEnabled: false,
+        clientOptions: { slackApiUrl: `http://127.0.0.1:${port}/api/` },
+        logLevel: LogLevel.ERROR,
+      },
+      store: new MemoryStore(),
+      config,
+      nameLookupTimeoutMs: 100,
+    });
+    const started = Date.now();
+    try {
+      expect(await slow.displayName('UA')).toBeUndefined();
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      silent.closeAllConnections();
+      await new Promise((r) => silent.close(r));
+    }
   });
 
   it('displayName prefers the first name, then the real name, then the display name', async () => {

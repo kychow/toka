@@ -49,7 +49,7 @@ export function createToka(deps: TokaDeps): Toka {
       slackApp.onJoined(slackId, firstTime).catch(() => log(`join: couldn't DM ${slackId}`));
     },
     displayName: slackApp.displayName,
-    ...(adminEnabled ? { extraRoutes: createAdminRoutes({ store, slackApp, token: settings.adminToken! }) } : {}),
+    ...(adminEnabled ? { extraRoutes: createAdminRoutes({ store, slackApp, token: settings.adminToken!, log }) } : {}),
     ...(deps.now ? { now: deps.now } : {}),
     log,
   });

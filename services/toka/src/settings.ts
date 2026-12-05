@@ -3,6 +3,21 @@ import { z } from 'zod';
 
 export const REAL_UPSTREAM = 'https://api.anthropic.com';
 
+function httpUrl(v: string): URL | null {
+  try {
+    const url = new URL(v);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Any anthropic.com host counts as real Anthropic, whatever the scheme, port or letter case. */
+export function isRealAnthropic(upstreamUrl: string): boolean {
+  const host = httpUrl(upstreamUrl)?.hostname.replace(/\.$/, '') ?? '';
+  return host === 'anthropic.com' || host.endsWith('.anthropic.com');
+}
+
 const Env = z
   .object({
     SLACK_BOT_TOKEN: z.string({ error: 'required (xoxb-...)' }).startsWith('xoxb-', 'must start with xoxb-'),
@@ -10,7 +25,10 @@ const Env = z
     TOKA_SECRET: z
       .string({ error: 'required: 64 hex characters, e.g. from `openssl rand -hex 32`' })
       .regex(/^[0-9a-fA-F]{64}$/, 'must be exactly 64 hex characters, e.g. from `openssl rand -hex 32`'),
-    UPSTREAM_URL: z.url({ error: 'must be a URL' }).default('http://localhost:9000'),
+    UPSTREAM_URL: z
+      .string()
+      .refine((v) => httpUrl(v) !== null, 'must be an http:// or https:// URL')
+      .default('http://localhost:9000'),
     PORT: z.coerce.number({ error: 'must be a port number' }).int('must be a port number').min(1).max(65535).default(8787),
     PUBLIC_URL: z.url({ error: 'must be a URL' }).optional(),
     DATABASE_URL: z.string().optional(),
@@ -56,7 +74,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): Settings {
     port: e.PORT,
     ...(e.DATABASE_URL ? { databaseUrl: e.DATABASE_URL } : {}),
     ...(e.TOKA_ADMIN_TOKEN ? { adminToken: e.TOKA_ADMIN_TOKEN } : {}),
-    testMode: upstreamUrl !== REAL_UPSTREAM,
+    testMode: !isRealAnthropic(upstreamUrl),
     limits: { maxTokens: parseTokens(e.MAX_TOKENS)!, maxDurationSec: parseDuration(e.MAX_DURATION)! },
   };
 }

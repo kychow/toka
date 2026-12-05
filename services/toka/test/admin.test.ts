@@ -26,7 +26,7 @@ afterEach(async () => {
   api.clear();
 });
 
-type Harness = { url: string; store: MemoryStore; secrets: string[]; bodies: string[] };
+type Harness = { url: string; store: MemoryStore; secrets: string[]; bodies: string[]; logs: string[] };
 
 async function start(env: Record<string, string> = {}): Promise<Harness> {
   const settings: Settings = {
@@ -41,6 +41,7 @@ async function start(env: Record<string, string> = {}): Promise<Harness> {
     port: 0,
   };
   const store = new MemoryStore();
+  const logs: string[] = [];
   let n = 0;
   const toka = createToka({
     settings,
@@ -55,6 +56,7 @@ async function start(env: Record<string, string> = {}): Promise<Harness> {
     },
     now: () => NOW,
     newId: () => `g${++n}`,
+    log: (m) => logs.push(m),
   });
   running.push(toka);
   const { url } = await toka.start();
@@ -62,7 +64,7 @@ async function start(env: Record<string, string> = {}): Promise<Harness> {
     ...(await joinPeople(store, ['USEAN'], { monthlyLimit: 100_000 })),
     ...(await joinPeople(store, ['UJACKY'], { monthlyLimit: 10_000 })),
   ];
-  return { url, store, secrets, bodies: [] };
+  return { url, store, secrets, bodies: [], logs };
 }
 
 async function call(h: Harness, method: string, path: string, body?: unknown, token: string | null = ADMIN_TOKEN) {
@@ -119,6 +121,52 @@ describe('admin API', () => {
     expect(page.status).toBe(200);
     expect(await page.text()).toContain('Join Toka');
     expect((await call(h, 'POST', '/admin/join-codes', {})).status).toBe(400);
+  });
+
+  it('refuses a setup link for someone who has joined unless rejoin is true', async () => {
+    const h = await start();
+    const r = await call(h, 'POST', '/admin/join-codes', { slackId: 'USEAN' });
+    expect(r.status).toBe(409);
+    expect(r.json.error).toMatch(/already joined.*"rejoin":true/);
+    expect((await call(h, 'POST', '/admin/join-codes', { slackId: 'USEAN', rejoin: 'yes' })).status).toBe(409);
+    const again = await call(h, 'POST', '/admin/join-codes', { slackId: 'USEAN', rejoin: true });
+    expect(again.status).toBe(201);
+    expect(again.json.url).toContain('/join/');
+  });
+
+  it('rejects anything that is not a Slack member ID', async () => {
+    const h = await start();
+    for (const bad of ['sean', 'u123abc', 'U1', 'B012ABCDEF', 'U012ABCDEF<script>', 42]) {
+      expect((await call(h, 'POST', '/admin/join-codes', { slackId: bad })).status, String(bad)).toBe(400);
+      expect((await call(h, 'POST', '/admin/loans', { lender: bad, borrower: 'UJACKY', tokens: '1k' })).json.error).toMatch(/lender must be a Slack member ID/);
+      expect((await call(h, 'POST', '/admin/loans', { lender: 'USEAN', borrower: bad, tokens: '1k' })).json.error).toMatch(/borrower must be a Slack member ID/);
+    }
+    expect((await call(h, 'GET', '/admin/status/sean')).status).toBe(400);
+    expect((await call(h, 'GET', '/admin/usage?slackId=sean')).status).toBe(400);
+    expect((await call(h, 'GET', '/admin/status/WABC123')).status).toBe(200);
+    expect(await h.store.getGrant('g1')).toBeNull();
+  });
+
+  it('logs each admin action with only the action and IDs', async () => {
+    const h = await start();
+    await call(h, 'POST', '/admin/join-codes', { slackId: 'UNEW' });
+    await call(h, 'POST', '/admin/loans', { lender: 'USEAN', borrower: 'UJACKY', tokens: '5k' });
+    await call(h, 'POST', '/admin/loans/g1/approve');
+    await call(h, 'POST', '/admin/loans/g1/end');
+    await call(h, 'GET', '/admin/status/UJACKY');
+    await call(h, 'GET', '/admin/usage?slackId=UJACKY');
+    expect(h.logs.filter((l) => l.startsWith('admin:'))).toEqual([
+      'admin: join link for UNEW',
+      'admin: borrow 5000 tokens for UJACKY from USEAN',
+      'admin: approve g1 as USEAN',
+      'admin: end g1 as USEAN',
+      'admin: status for UJACKY',
+      'admin: usage for UJACKY',
+    ]);
+    const all = h.logs.join('\n');
+    expect(all).not.toContain(ADMIN_TOKEN);
+    expect(all).not.toContain('/join/');
+    expectNoKeys(all, h.secrets);
   });
 
   it('lends, approves, reports status and usage, and ends a loan with the Slack DMs', async () => {

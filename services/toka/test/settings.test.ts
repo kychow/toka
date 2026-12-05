@@ -31,6 +31,28 @@ describe('loadSettings', () => {
     expect(loadSettings({ ...base, UPSTREAM_URL: 'http://127.0.0.1:9000' }).testMode).toBe(true);
   });
 
+  it('treats every spelling of an anthropic.com host as real Anthropic', () => {
+    for (const url of [
+      'https://API.anthropic.com',
+      'HTTPS://api.anthropic.com',
+      'https://api.anthropic.com:443',
+      'http://api.anthropic.com',
+      'https://api.anthropic.com./',
+      'https://anthropic.com',
+      'https://other.ANTHROPIC.com:8443/v1',
+    ]) {
+      expect(loadSettings({ ...base, UPSTREAM_URL: url }).testMode, url).toBe(false);
+    }
+    expect(loadSettings({ ...base, UPSTREAM_URL: 'https://notanthropic.com' }).testMode).toBe(true);
+    expect(loadSettings({ ...base, UPSTREAM_URL: 'https://anthropic.com.example.org' }).testMode).toBe(true);
+  });
+
+  it('accepts only http and https upstreams', () => {
+    for (const url of ['ftp://api.anthropic.com', 'file:///etc/hosts', 'ws://localhost:9000', 'not a url']) {
+      expect(() => loadSettings({ ...base, UPSTREAM_URL: url }), url).toThrow(/UPSTREAM_URL: must be an http/);
+    }
+  });
+
   it('names every bad variable without echoing secret values', () => {
     const badSecret = 'not-a-secret-value-' + 'z'.repeat(45);
     let message = '';

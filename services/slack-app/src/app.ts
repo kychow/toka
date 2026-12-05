@@ -13,7 +13,19 @@ export type SlackAppDeps = {
   slack?: SlackDM;
   now?: () => Date;
   newId?: () => string;
+  /** How long displayName waits for Slack before giving up. Defaults to 3 seconds. */
+  nameLookupTimeoutMs?: number;
 };
+
+const NAME_LOOKUP_TIMEOUT_MS = 3000;
+
+function within<T>(ms: number, work: Promise<T>, fallback: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
 
 export type SlackApp = {
   app: App;
@@ -169,7 +181,8 @@ export function createSlackApp(deps: SlackAppDeps): SlackApp {
   }
 
   async function displayName(slackId: string): Promise<string | undefined> {
-    const user = (await app.client.users.info({ user: slackId }).catch(() => null))?.user;
+    const lookup = app.client.users.info({ user: slackId }).catch(() => null);
+    const user = (await within(deps.nameLookupTimeoutMs ?? NAME_LOOKUP_TIMEOUT_MS, lookup, null))?.user;
     const pick = (...names: (string | undefined)[]) => names.find((n) => n?.trim())?.trim();
     return pick(user?.profile?.first_name, user?.real_name, user?.profile?.real_name, user?.profile?.display_name);
   }
