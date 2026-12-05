@@ -29,15 +29,14 @@ const db = await openStore({ ...(settings.databaseUrl ? { databaseUrl: settings.
 log(settings.databaseUrl ? 'Database: Postgres from DATABASE_URL' : `Database: PGlite in ${dataDir}`);
 
 const toka = createToka({ settings, store: db.store, log });
-const { url } = await toka.start();
-log(`Slack bot connected (Socket Mode). Proxy listening on ${url}, public URL ${settings.publicUrl}`);
-if (toka.adminEnabled) log(`Admin API on ${url}/admin (test mode only; see docs/curl.md)`);
+await toka.start();
 
 let stopping = false;
 async function shutdown(signal: string) {
   if (stopping) return;
   stopping = true;
   log(`${signal}: shutting down`);
+  setTimeout(() => process.exit(1), 5000).unref();
   await toka.stop().catch(() => {});
   await db.close().catch(() => {});
   process.exit(0);

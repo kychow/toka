@@ -19,7 +19,7 @@ export type Toka = {
   proxy: Proxy;
   slackApp: SlackApp;
   adminEnabled: boolean;
-  /** Connects to Slack, then starts the proxy on `settings.port`. */
+  /** Starts the proxy on `settings.port`, then connects to Slack. */
   start(): Promise<{ url: string }>;
   stop(): Promise<void>;
 };
@@ -45,7 +45,9 @@ export function createToka(deps: TokaDeps): Toka {
     publicUrl: settings.publicUrl,
     tokaSecret: settings.tokaSecret,
     testMode: settings.testMode,
-    onJoined: slackApp.onJoined,
+    onJoined: async (slackId, firstTime) => {
+      slackApp.onJoined(slackId, firstTime).catch(() => log(`join: couldn't DM ${slackId}`));
+    },
     displayName: slackApp.displayName,
     ...(adminEnabled ? { extraRoutes: createAdminRoutes({ store, slackApp, token: settings.adminToken! }) } : {}),
     ...(deps.now ? { now: deps.now } : {}),
@@ -57,8 +59,12 @@ export function createToka(deps: TokaDeps): Toka {
     slackApp,
     adminEnabled,
     async start() {
+      const listening = await proxy.listen(settings.port);
+      log(`Proxy listening on ${listening.url}, public URL ${settings.publicUrl}`);
+      if (adminEnabled) log(`Admin API on ${listening.url}/admin (test mode only; see docs/curl.md)`);
       await slackApp.app.start();
-      return proxy.listen(settings.port);
+      log('Slack bot connected (Socket Mode)');
+      return listening;
     },
     async stop() {
       await proxy.close();
