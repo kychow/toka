@@ -9,22 +9,16 @@
     "id": "V0EDIT",
     "team_id": "T0CPK1H2R6G",
     "type": "modal",
-    "callback_id": "grant_edit_modal",
+    "callback_id": "loan_edit_modal",
     "private_metadata": "{\"grantId\":\"{{GRANT_ID}}\"}",
     "state": {
       "values": {
         "tokens": { "value": { "type": "plain_text_input", "value": "{{TOKENS}}" } },
-        "duration": { "value": { "type": "plain_text_input", "value": "1d" } },
-        "models": {
-          "value": {
-            "type": "checkboxes",
-            "selected_options": [{ "text": { "type": "plain_text", "text": "claude-haiku-5-5", "emoji": true }, "value": "claude-haiku-5-5" }]
-          }
-        }
+        "duration": { "value": { "type": "plain_text_input", "value": "1d" } }
       }
     },
     "hash": "1700000004.def",
-    "title": { "type": "plain_text", "text": "Edit limits" },
+    "title": { "type": "plain_text", "text": "Edit loan" },
     "blocks": [],
     "app_id": "A0TOKA",
     "bot_id": "B0TOKA",
