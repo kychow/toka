@@ -1,5 +1,6 @@
 packages:
   - packages/*
   - services/*
+  - e2e
 onlyBuiltDependencies:
   - esbuild

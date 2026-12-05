@@ -21,6 +21,27 @@ importers:
         specifier: ^3.2.0
         version: 3.2.7(@types/node@22.20.7)(tsx@4.23.15)
 
+  e2e:
+    devDependencies:
+      '@electric-sql/pglite':
+        specifier: ^0.3.16
+        version: 0.3.16
+      '@slack/bolt':
+        specifier: ^5.2.0
+        version: 5.2.0(@types/express@5.0.6)(undici@8.14.1)
+      '@tokenshare/db':
+        specifier: workspace:*
+        version: link:../packages/db
+      '@tokenshare/mock-llm':
+        specifier: workspace:*
+        version: link:../services/mock-llm
+      '@tokenshare/proxy':
+        specifier: workspace:*
+        version: link:../services/proxy
+      '@tokenshare/slack-app':
+        specifier: workspace:*
+        version: link:../services/slack-app
+
   packages/contracts:
     dependencies:
       zod:
