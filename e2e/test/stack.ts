@@ -65,7 +65,7 @@ export async function startStack(start: Date): Promise<Stack> {
       botId: 'B0TOKA',
       botUserId: 'UBOTAPP',
       clientOptions: { slackApiUrl: `${api.base}/api/` },
-      logLevel: LogLevel.ERROR,
+      logLevel: LogLevel.INFO,
     },
     store,
     config: { limits: { maxTokens: 50_000_000, maxDurationSec: 30 * 86400 }, publicUrl: PUBLIC_URL, testMode: true },

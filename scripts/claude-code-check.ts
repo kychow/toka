@@ -3,7 +3,7 @@
  * server: `pnpm check:claude-code`. Uses a temporary config dir and settings
  * file, so ~/.claude is never read or written, and only `mock-` keys.
  */
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -56,14 +56,34 @@ await store.upsertPerson({
   updatedAt: joinedAt,
 });
 
-const work = mkdtempSync(join(tmpdir(), 'toka-claude-check-'));
-const configDir = join(work, 'config');
-const cwd = join(work, 'cwd');
-const settingsFile = join(work, 'settings.json');
-for (const dir of [configDir, cwd]) mkdirSync(dir);
-writeFileSync(settingsFile, JSON.stringify({ env: { ANTHROPIC_BASE_URL: proxyUrl, ANTHROPIC_AUTH_TOKEN: tokaKey } }));
+type WorkDirs = { root: string; configDir: string; cwd: string; settingsFile: string };
 
-function childEnv(): NodeJS.ProcessEnv {
+let work: WorkDirs | undefined;
+let running: ChildProcess | undefined;
+
+function removeWork() {
+  if (work) rmSync(work.root, { recursive: true, force: true });
+  work = undefined;
+}
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    running?.kill('SIGKILL');
+    removeWork();
+    process.exit(130);
+  });
+}
+
+function makeWorkDirs(): WorkDirs {
+  const root = mkdtempSync(join(tmpdir(), 'toka-claude-check-'));
+  const dirs = { root, configDir: join(root, 'config'), cwd: join(root, 'cwd'), settingsFile: join(root, 'settings.json') };
+  work = dirs;
+  for (const dir of [dirs.configDir, dirs.cwd]) mkdirSync(dir);
+  writeFileSync(dirs.settingsFile, JSON.stringify({ env: { ANTHROPIC_BASE_URL: proxyUrl, ANTHROPIC_AUTH_TOKEN: tokaKey } }));
+  return dirs;
+}
+
+function childEnv(configDir: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const name of Object.keys(env)) if (/^(ANTHROPIC_|CLAUDE|CCR_)/.test(name)) delete env[name];
   const noProxy = ['localhost', '127.0.0.1', env.NO_PROXY, env.no_proxy].filter(Boolean).join(',');
@@ -80,12 +100,12 @@ function childEnv(): NodeJS.ProcessEnv {
   };
 }
 
-function runClaude(prompt: string): Promise<Run> {
+function runClaude(dirs: WorkDirs, prompt: string): Promise<Run> {
   const args = [
     '-p',
     prompt,
     '--settings',
-    settingsFile,
+    dirs.settingsFile,
     '--model',
     MODEL,
     '--output-format',
@@ -99,7 +119,8 @@ function runClaude(prompt: string): Promise<Run> {
     '',
   ];
   return new Promise((resolve) => {
-    const child = spawn(CLAUDE_BIN, args, { cwd, env: childEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(CLAUDE_BIN, args, { cwd: dirs.cwd, env: childEnv(dirs.configDir), stdio: ['ignore', 'pipe', 'pipe'] });
+    running = child;
     const lines: Line[] = [];
     let partial = '';
     let stderr = '';
@@ -119,6 +140,7 @@ function runClaude(prompt: string): Promise<Run> {
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      running = undefined;
       if (partial.trim()) lines.push({ at: Date.now(), text: partial });
       resolve({ code, lines, stderr, timedOut });
     });
@@ -147,25 +169,26 @@ function summarize(run: Run) {
 const allOutput = (run: Run) => run.lines.map((l) => l.text).join('\n') + run.stderr;
 
 try {
-  const hi = await runClaude('say hi [mock input=10 output=5]');
+  const dirs = makeWorkDirs();
+  const hi = await runClaude(dirs, 'say hi [mock input=10 output=5]');
   const hiOut = allOutput(hi);
   check('reply is paid through Toka', hiOut.includes('Paid by mock-'), summarize(hi));
   const deltas = textDeltas(hi);
   const spread = deltas.length > 1 ? deltas.at(-1)!.at - deltas[0]!.at : 0;
   check('reply streamed in pieces', deltas.length >= 2 && spread > 0, `${deltas.length} text deltas over ${spread} ms`);
 
-  const big = await runClaude(`use it all [mock input=${MONTHLY_LIMIT} output=1]`);
+  const big = await runClaude(dirs, `use it all [mock input=${MONTHLY_LIMIT} output=1]`);
   check('a large request still goes through while tokens are left', allOutput(big).includes('Paid by mock-'), summarize(big));
 
-  const out = await runClaude('one more [mock input=10 output=5]');
+  const out = await runClaude(dirs, 'one more [mock input=10 output=5]');
   check('out of tokens message reaches Claude Code', allOutput(out).includes(OUT_OF_TOKENS), summarize(out));
 
   const leaked = [...proxyLog, ...seenPaths].some((l) => l.includes(tokaKey) || l.includes(ANTHROPIC_KEY));
   check('proxy log has no keys', !leaked, `${proxyLog.length} log lines`);
 } finally {
+  removeWork();
   await proxy.close();
   await mock.close();
-  rmSync(work, { recursive: true, force: true });
 }
 
 const others = [...new Set(seenPaths.filter((p) => !p.startsWith('POST /v1/messages')))];

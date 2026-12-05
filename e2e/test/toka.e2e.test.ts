@@ -4,6 +4,7 @@
  * fake Slack API, and one PGlite store.
  */
 import { loanLeft, ownLeft, sha256Hex, type GrantRecord } from '@tokenshare/db';
+import { format } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PUBLIC_URL, buttonClick, buttonValue, dumpTables, replyText, slashCommand, startStack, waitFor, type Stack } from './stack.ts';
 
@@ -26,7 +27,7 @@ const consoleLines: string[] = [];
 
 beforeAll(async () => {
   for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) {
-    vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void consoleLines.push(args.map(String).join(' ')));
+    vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void consoleLines.push(format(...args)));
   }
   s = await startStack(START);
   s.api.profiles = { [SEAN]: { real_name: 'Sean Park' }, [JACKY]: { profile: { first_name: 'Jacky' } } };
