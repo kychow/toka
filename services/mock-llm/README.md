@@ -25,7 +25,7 @@ It listens on `127.0.0.1` only.
 
 Every reply carries a `request-id` header. The reply text is always `Paid by <x-api-key>`, and `model` echoes the request.
 
-Streaming sends `message_start` (usage with `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and `output_tokens: 1`), `content_block_start`, `ping`, two `content_block_delta` text chunks, `content_block_stop`, `message_delta` (usage with the final `output_tokens`) and `message_stop`, about 15 ms apart.
+Streaming sends `message_start` (usage with `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and `output_tokens: 1`), `content_block_start`, `ping`, two `content_block_delta` text chunks, `content_block_stop`, `message_delta` (cumulative usage: the same input and cache counts as `message_start`, plus the final `output_tokens`) and `message_stop`, about 15 ms apart.
 
 ## Tags
 
@@ -37,7 +37,8 @@ A tag in the **latest user message** sets the reported usage. Tags in older mess
 ```
 
 - Numbers left out are 0. With no tag, usage is 100 input and 100 output.
-- `error=<status>` returns that status with an Anthropic error body. 429 adds `retry-after: 1`.
+- `error=<status>` returns that status with an Anthropic error body. 429 adds `retry-after: 1`. Statuses outside 400–599 are ignored.
+- Request bodies over 32 MB get 413 `request_too_large`.
 
 | Status | `error.type` |
 | --- | --- |
@@ -66,7 +67,7 @@ Admin routes need no key.
 
 ### `GET /admin/rate-limits`, `PUT /admin/rate-limits`, `POST /admin/rate-limits`
 
-Limits are per minute, over a sliding 60-second window. `PUT` and `POST` both **replace** the whole config and return it. Every field is optional; a missing field means no limit.
+Limits are per minute, over a sliding 60-second window. `PUT` and `POST` both **replace** the whole config, **clear the usage counters**, and return the config. Every field is optional; a missing field means no limit.
 
 ```json
 {
@@ -78,7 +79,8 @@ Limits are per minute, over a sliding 60-second window. `PUT` and `POST` both **
 - `global` counts all requests; `keys.<api key>` counts only that key's. Both apply.
 - Input tokens are `input + cache_write` from the tag (cache reads don't count, like Anthropic). Output tokens are the tag's `output`.
 - A request is refused if it would push requests or input tokens over a limit, or if output tokens already reached the limit. Refused requests aren't counted.
-- Refusal: 429 `rate_limit_error` with `retry-after` (seconds) and the headers below.
+- Refusal: 429 `rate_limit_error` with `retry-after` and the headers below. `retry-after` is the number of seconds until enough of the window's entries expire for this request to fit, taking the latest such time across the scopes that refused.
+- A request whose input tokens alone exceed an input token limit gets 413 `request_too_large` with no `retry-after`, because waiting won't help.
 - While any limit is set, every `/v1/messages` reply carries, for each limited kind, `anthropic-ratelimit-{requests,input-tokens,output-tokens}-{limit,remaining,reset}`. `reset` is an RFC 3339 time. When both scopes limit a kind, the one with less remaining is shown.
 - Invalid bodies get 400.
 

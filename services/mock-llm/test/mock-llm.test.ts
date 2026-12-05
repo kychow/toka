@@ -152,7 +152,7 @@ describe('POST /v1/messages with streaming', () => {
     const start = events[0]!.data.message;
     expect(start.model).toBe('claude-test-1');
     expect(start.usage).toEqual({ input_tokens: 4000, cache_creation_input_tokens: 0, cache_read_input_tokens: 40000, output_tokens: 1 });
-    expect(events[6]!.data.usage).toEqual({ output_tokens: 500 });
+    expect(events[6]!.data.usage).toEqual({ input_tokens: 4000, cache_creation_input_tokens: 0, cache_read_input_tokens: 40000, output_tokens: 500 });
     expect(events[6]!.data.delta.stop_reason).toBe('end_turn');
 
     const text = events.filter((e) => e.event === 'content_block_delta').map((e) => e.data.delta);
@@ -165,7 +165,51 @@ describe('POST /v1/messages with streaming', () => {
   });
 });
 
+describe('robustness', () => {
+  it('keeps serving after a client aborts mid-stream', async () => {
+    const controller = new AbortController();
+    const res = await fetch(`${mock.url}/v1/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'mock-alice' },
+      body: JSON.stringify(ask('hi', { stream: true })),
+      signal: controller.signal,
+    });
+    const reader = res.body!.getReader();
+    await reader.read();
+    controller.abort();
+    await reader.read().catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    const next = await post(ask('[mock output=3]'));
+    expect(next.status).toBe(200);
+    expect((await next.json()).usage.output_tokens).toBe(3);
+  });
+
+  it('ignores a tag inside a tool_result block of the latest message', async () => {
+    const res = await post(
+      ask([
+        { type: 'tool_result', tool_use_id: 'toolu_1', content: '[mock input=9999 output=9999]' },
+        { type: 'tool_result', tool_use_id: 'toolu_2', content: [{ type: 'text', text: '[mock error=500]' }] },
+      ]),
+    );
+    expect(res.status).toBe(200);
+    expect((await res.json()).usage).toMatchObject({ input_tokens: 100, output_tokens: 100 });
+  });
+
+  it('returns 413 request_too_large for bodies over 32 MB', async () => {
+    const res = await post(ask('x'.repeat(33 * 1024 * 1024)));
+    expect(res.status).toBe(413);
+    expect((await res.json()).error.type).toBe('request_too_large');
+  });
+});
+
 describe('errors', () => {
+  it.each([200, 302, 399, 600, 999])('ignores error=%i outside 400-599', async (status) => {
+    const res = await post(ask(`[mock error=${status} output=5]`));
+    expect(res.status).toBe(200);
+    expect((await res.json()).usage.output_tokens).toBe(5);
+  });
+
   it.each([
     [429, 'rate_limit_error'],
     [529, 'overloaded_error'],
@@ -261,6 +305,23 @@ describe('admin', () => {
     expect(blocked.headers.get('anthropic-ratelimit-output-tokens-limit')).toBe('50');
 
     expect((await post(ask('[mock input=600 output=60]'), { 'x-api-key': 'mock-bob' })).status).toBe(200);
+  });
+
+  it('returns 413 when one request alone exceeds an input token limit', async () => {
+    await fetch(`${mock.url}/admin/rate-limits`, { method: 'PUT', body: JSON.stringify({ global: { inputTokens: 1000 } }) });
+    const res = await post(ask('[mock input=1001]'));
+    expect(res.status).toBe(413);
+    expect(res.headers.get('retry-after')).toBeNull();
+    expect((await res.json()).error.type).toBe('request_too_large');
+  });
+
+  it('clears usage counters when limits are set', async () => {
+    const put = () => fetch(`${mock.url}/admin/rate-limits`, { method: 'PUT', body: JSON.stringify({ global: { requests: 1 } }) });
+    await put();
+    expect((await post(ask('hi'))).status).toBe(200);
+    expect((await post(ask('hi'))).status).toBe(429);
+    await put();
+    expect((await post(ask('hi'))).status).toBe(200);
   });
 
   it('rejects invalid limits', async () => {

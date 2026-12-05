@@ -18,7 +18,8 @@ const HEADER_NAMES: Record<Kind, string> = {
 
 export type Admission =
   | { ok: true; headers: Record<string, string> }
-  | { ok: false; headers: Record<string, string>; retryAfterSec: number; kind: Kind };
+  | { ok: false; reason: 'rate_limited'; headers: Record<string, string>; retryAfterSec: number; kind: Kind }
+  | { ok: false; reason: 'too_large'; headers: Record<string, string>; kind: Kind };
 
 export function emptyConfig(): RateLimitConfig {
   return { global: {}, keys: {} };
@@ -63,6 +64,7 @@ export class RateLimiter {
 
   setConfig(config: RateLimitConfig): void {
     this.config = structuredClone(config);
+    this.usage = [];
   }
 
   reset(): void {
@@ -74,17 +76,21 @@ export class RateLimiter {
   admit(apiKey: string, inputTokens: number, outputTokens: number, now: number): Admission {
     this.usage = this.usage.filter((u) => u.at > now - WINDOW_MS);
     const scopes = this.scopes(apiKey);
+    const refusals: { kind: Kind; retryAt: number }[] = [];
     for (const scope of scopes) {
       for (const kind of KINDS) {
         const limit = scope.limits[kind];
         if (limit === undefined) continue;
-        const used = sum(scope.entries, kind);
-        const exceeded = kind === 'outputTokens' ? used >= limit : used + (kind === 'requests' ? 1 : inputTokens) > limit;
-        if (exceeded) {
-          const headers = this.headers(scopes, now);
-          return { ok: false, headers, retryAfterSec: retryAfterSec(scope.entries, now), kind };
-        }
+        const needed = kind === 'requests' ? 1 : kind === 'inputTokens' ? inputTokens : 0;
+        if (kind === 'inputTokens' && needed > limit) return { ok: false, reason: 'too_large', headers: this.headers(scopes, now), kind };
+        const retryAt = earliestFit(scope.entries, kind, limit, needed, now);
+        if (retryAt !== undefined) refusals.push({ kind, retryAt });
       }
+    }
+    if (refusals.length > 0) {
+      const latest = refusals.reduce((a, b) => (b.retryAt > a.retryAt ? b : a));
+      const retryAfterSec = Math.max(1, Math.ceil((latest.retryAt - now) / 1000));
+      return { ok: false, reason: 'rate_limited', headers: this.headers(scopes, now), retryAfterSec, kind: latest.kind };
     }
     this.usage.push({ at: now, apiKey, requests: 1, inputTokens, outputTokens });
     return { ok: true, headers: this.headers(this.scopes(apiKey), now) };
@@ -126,6 +132,17 @@ function resetAt(entries: Usage[], now: number): number {
   return oldest ? oldest.at + WINDOW_MS : now + WINDOW_MS;
 }
 
-function retryAfterSec(entries: Usage[], now: number): number {
-  return Math.max(1, Math.ceil((resetAt(entries, now) - now) / 1000));
+function fits(used: number, kind: Kind, limit: number, needed: number): boolean {
+  return kind === 'outputTokens' ? used < limit : used + needed <= limit;
+}
+
+/** Undefined if the request fits now; else the time when enough window entries expire for it to fit. */
+function earliestFit(entries: Usage[], kind: Kind, limit: number, needed: number, now: number): number | undefined {
+  let used = sum(entries, kind);
+  if (fits(used, kind, limit, needed)) return undefined;
+  for (const entry of entries) {
+    used -= entry[kind];
+    if (fits(used, kind, limit, needed)) return entry.at + WINDOW_MS;
+  }
+  return now + WINDOW_MS;
 }
