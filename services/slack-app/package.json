@@ -3,9 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "scripts": {
-    "dev": "tsx watch src/index.ts",
-    "start": "tsx src/index.ts",
     "test": "vitest run --root ../.. services/slack-app"
   },
   "dependencies": {
@@ -13,7 +14,6 @@
     "@tokenshare/contracts": "workspace:*",
     "@tokenshare/db": "workspace:*",
     "@tokenshare/slack": "workspace:*",
-    "zod": "^4.1.0",
     "@slack/types": "^3.3.1"
   }
 }

@@ -40,6 +40,8 @@ async function route(ctx: ProxyContext, req: IncomingMessage, res: ServerRespons
     return method === 'GET' ? handleJoinGet(ctx, code, action, res) : handleJoinPost(ctx, code, action, req, res);
   }
 
+  if (ctx.extraRoutes && (await ctx.extraRoutes(req, res, path))) return;
+
   req.resume();
   if (path === '/join' || path.startsWith('/join/')) {
     const html = notFoundPage({ testMode: ctx.testMode });

@@ -17,6 +17,10 @@ export type SlackAppDeps = {
 
 export type SlackApp = {
   app: App;
+  /** The borrow, approve, deny and end workflow the buttons use, with the same checks and DMs. */
+  grants: GrantService;
+  /** A fresh one-time setup link for this person, valid for 15 minutes. */
+  joinUrl(slackId: string): Promise<string>;
   /** Pass to the proxy: DMs the person once they finish the setup page. */
   onJoined(slackId: string, firstTime: boolean): Promise<void>;
   /** Pass to the proxy: the name to greet someone with on the setup page. */
@@ -37,14 +41,18 @@ export function createSlackApp(deps: SlackAppDeps): SlackApp {
   });
   const ephemeral = (respond: RespondFn, text: string) => respond({ response_type: 'ephemeral', replace_original: false, text });
 
-  async function join(slackId: string): Promise<string> {
+  async function joinUrl(slackId: string): Promise<string> {
     const code = newJoinCode();
     await deps.store.insertJoinCode({
       codeHash: sha256Hex(code),
       slackId,
       expiresAt: new Date(now().getTime() + JOIN_CODE_TTL_MS).toISOString(),
     });
-    return ui.joinLink(`${deps.config.publicUrl.replace(/\/+$/, '')}/join/${code}`, deps.config.testMode);
+    return `${deps.config.publicUrl.replace(/\/+$/, '')}/join/${code}`;
+  }
+
+  async function join(slackId: string): Promise<string> {
+    return ui.joinLink(await joinUrl(slackId), deps.config.testMode);
   }
 
   async function borrow(slackId: string, args: string, client: App['client']): Promise<string> {
@@ -165,5 +173,5 @@ export function createSlackApp(deps: SlackAppDeps): SlackApp {
     return pick(user?.profile?.first_name, user?.real_name, user?.profile?.real_name, user?.profile?.display_name);
   }
 
-  return { app, onJoined, displayName };
+  return { app, grants, joinUrl, onJoined, displayName };
 }
