@@ -1,6 +1,6 @@
 /** Bolt wiring: parse Slack payloads, call GrantService, render the result. */
 import { App, type AppOptions, type BlockAction, type ButtonAction, type RespondFn } from '@slack/bolt';
-import type { KeyService, Notifier } from '@tokenshare/contracts';
+import type { Notifier } from '@tokenshare/contracts';
 import type { Store } from '@tokenshare/db';
 import { createSlackDM, type SlackDM } from '@tokenshare/slack';
 import * as ui from './blocks.ts';
@@ -11,7 +11,6 @@ import { checkLimits, parseBorrow, parseDuration, parseTokens, USAGE } from './p
 export type SlackAppDeps = {
   bolt: AppOptions;
   store: Store;
-  keys: KeyService;
   config: GrantsConfig;
   notifier?: Notifier;
   slack?: SlackDM;
@@ -24,7 +23,6 @@ export function createSlackApp(deps: SlackAppDeps) {
   const slack = deps.slack ?? createSlackDM(app.client);
   const grants = new GrantService({
     store: deps.store,
-    keys: deps.keys,
     slack,
     notifier: deps.notifier ?? createInterimNotifier(deps.store, slack),
     config: deps.config,
@@ -51,7 +49,7 @@ export function createSlackApp(deps: SlackAppDeps) {
     await ephemeral(
       respond,
       r.autoApproved
-        ? `Approved automatically: <@${ownerSlackId}> is on vacation and your request is under their limit. Check your DMs from me for the login command.`
+        ? `Approved automatically: <@${ownerSlackId}> is on vacation and your request is under their limit. Check your DMs from me for the details.`
         : `Asked <@${ownerSlackId}> to approve. I'll DM you when they decide.`,
     );
   });
@@ -89,7 +87,7 @@ export function createSlackApp(deps: SlackAppDeps) {
     if (g.status !== 'pending') return void (await ephemeral(respond, `This request was already ${g.status === 'active' ? 'approved' : g.status}.`));
     await client.views.open({
       trigger_id: body.trigger_id,
-      view: ui.editModal(g, grants.modelsFor(g.provider), { grantId: g.id }),
+      view: ui.editModal(g, { grantId: g.id }),
     });
   });
 
@@ -97,14 +95,12 @@ export function createSlackApp(deps: SlackAppDeps) {
     const values = view.state.values;
     const tokensRaw = values[ui.EDIT_FIELDS.tokens]?.value?.value ?? '';
     const durationRaw = values[ui.EDIT_FIELDS.duration]?.value?.value ?? '';
-    const models = (values[ui.EDIT_FIELDS.models]?.value?.selected_options ?? []).map((o) => o.value);
 
     const errors: Record<string, string> = {};
     const budgetTokens = parseTokens(tokensRaw);
     const durationSec = parseDuration(durationRaw);
     if (!budgetTokens) errors[ui.EDIT_FIELDS.tokens] = 'Use a number like 500k or 2m.';
     if (!durationSec) errors[ui.EDIT_FIELDS.duration] = 'Use hours, days or weeks, like 12h, 3d or 1w.';
-    if (!models.length) errors[ui.EDIT_FIELDS.models] = 'Pick at least one model.';
     if (budgetTokens && durationSec) {
       const over = checkLimits(budgetTokens, durationSec, deps.config.limits);
       if (over) errors[over.startsWith('Token') ? ui.EDIT_FIELDS.tokens : ui.EDIT_FIELDS.duration] = over;
@@ -113,7 +109,7 @@ export function createSlackApp(deps: SlackAppDeps) {
     await ack();
 
     const { grantId } = JSON.parse(view.private_metadata || '{}') as { grantId?: string };
-    const r = await grants.approve(grantId ?? '', body.user.id, { budgetTokens, durationSec, models });
+    const r = await grants.approve(grantId ?? '', body.user.id, { budgetTokens, durationSec });
     if (!r.ok) await slack.postDM(body.user.id, [], `Couldn't approve: ${r.error}`);
   });
 
@@ -129,7 +125,7 @@ export function createSlackApp(deps: SlackAppDeps) {
         : actionId === ui.ACTION.revoke
           ? 'Revoked. The key stops working on its next call.'
           : r.grant.status === 'active'
-            ? `Extended. <@${r.grant.requesterSlackId}> has a new login code in their DMs.`
+            ? `Extended. <@${r.grant.requesterSlackId}> has the details in their DMs.`
             : `Asked <@${r.grant.ownerSlackId}> to extend. I'll DM you when they decide.`;
       const list = await grants.listFor(user);
       if (body.container?.type === 'view' || body.view?.type === 'home') {

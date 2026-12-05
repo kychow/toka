@@ -12,8 +12,8 @@ describe('parseBorrow', () => {
   });
 
   it('accepts unlabeled mentions, extra spaces and mixed case', () => {
-    const r = parseBorrow('  <@W123>   OpenAI  1.5M  12h ', limits);
-    expect(r).toEqual({ ok: true, value: { ownerSlackId: 'W123', provider: 'openai', budgetTokens: 1_500_000, durationSec: 12 * 3600 } });
+    const r = parseBorrow('  <@W123>   Anthropic  1.5M  12h ', limits);
+    expect(r).toEqual({ ok: true, value: { ownerSlackId: 'W123', provider: 'anthropic', budgetTokens: 1_500_000, durationSec: 12 * 3600 } });
   });
 
   it.each([

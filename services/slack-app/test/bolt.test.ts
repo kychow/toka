@@ -5,12 +5,11 @@
  */
 import { readFileSync } from 'node:fs';
 import { LogLevel, type Receiver, type ReceiverEvent } from '@slack/bolt';
-import { FakeKeyService } from '@tokenshare/fakes';
 import { MemoryStore } from '@tokenshare/db';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createSlackApp } from '../src/app.ts';
 import { FakeSlackApi } from './fake-slack-api.ts';
-import { config, expectNoKeys, LOGIN_CODE } from './helpers.ts';
+import { config, expectNoKeys, joinPeople } from './helpers.ts';
 
 class TestReceiver implements Receiver {
   init() {}
@@ -30,7 +29,6 @@ beforeEach(() => {
 
 function setup() {
   const store = new MemoryStore();
-  const keys = new FakeKeyService();
   const acks: unknown[] = [];
   let n = 0;
   const { app } = createSlackApp({
@@ -44,7 +42,6 @@ function setup() {
       logLevel: LogLevel.ERROR,
     },
     store,
-    keys,
     config,
     newId: () => `g${++n}`,
   });
@@ -52,7 +49,7 @@ function setup() {
     const event: ReceiverEvent = { body, ack: async (r?: unknown) => void acks.push(r) };
     await app.processEvent(event);
   };
-  return { store, keys, acks, send };
+  return { store, acks, send };
 }
 
 function fixture(name: string, vars: Record<string, string> = {}) {
@@ -98,11 +95,11 @@ describe('/borrow', () => {
 });
 
 describe('approval DM buttons', () => {
-  it('Approve mints, DMs the requester a login code, and replaces the owner DM', async () => {
+  it('Approve activates the loan, DMs the requester, and replaces the owner DM', async () => {
     await borrowAndApprove();
-    expect(ctx.keys.minted).toHaveLength(1);
+    expect((await ctx.store.getGrant('g1'))?.status).toBe('active');
     const toReq = api.calls('chat.postMessage').find((c) => c.body.channel === 'UREQ');
-    expect(JSON.stringify(toReq?.body.blocks)).toMatch(LOGIN_CODE);
+    expect(toReq?.body.text).toContain('was approved');
     const upd = api.calls('chat.update');
     expect(upd).toHaveLength(1);
     expect(upd[0]?.body).toMatchObject({ channel: 'D_UOWNER' });
@@ -113,7 +110,7 @@ describe('approval DM buttons', () => {
     await borrowAndApprove();
     await ctx.send(fixture('block_actions_dm', { ACTION_ID: 'grant_approve', GRANT_ID: 'g1' }));
     expect(lastResponseText()).toContain('already approved');
-    expect(ctx.keys.minted).toHaveLength(1);
+    expect(api.calls('chat.postMessage').filter((c) => c.body.channel === 'UREQ')).toHaveLength(1);
   });
 
   it('nobody but the owner can approve', async () => {
@@ -122,15 +119,14 @@ describe('approval DM buttons', () => {
     body.user.id = 'UREQ';
     await ctx.send(body);
     expect(lastResponseText()).toContain('Only the key owner');
-    expect(ctx.keys.minted).toHaveLength(0);
+    expect((await ctx.store.getGrant('g1'))?.status).toBe('pending');
   });
 
-  it('Deny DMs the requester and mints nothing', async () => {
+  it('Deny DMs the requester and activates nothing', async () => {
     await ctx.send(fixture('slash_borrow'));
     await ctx.send(fixture('block_actions_dm', { ACTION_ID: 'grant_deny', GRANT_ID: 'g1' }));
     expect((await ctx.store.getGrant('g1'))?.status).toBe('denied');
     expect(api.calls('chat.postMessage').find((c) => c.body.channel === 'UREQ')?.body.text).toContain('declined');
-    expect(ctx.keys.minted).toHaveLength(0);
   });
 
   it('Edit limits opens a modal; invalid input shows field errors; valid input approves with the edits', async () => {
@@ -142,11 +138,11 @@ describe('approval DM buttons', () => {
 
     await ctx.send(fixture('view_submission_edit', { GRANT_ID: 'g1', TOKENS: 'lots' }));
     expect(ctx.acks.at(-1)).toEqual({ response_action: 'errors', errors: { tokens: 'Use a number like 500k or 2m.' } });
-    expect(ctx.keys.minted).toHaveLength(0);
+    expect((await ctx.store.getGrant('g1'))?.status).toBe('pending');
 
     await ctx.send(fixture('view_submission_edit', { GRANT_ID: 'g1', TOKENS: '100k' }));
     expect(ctx.acks.at(-1)).toBeUndefined();
-    expect(await ctx.store.getGrant('g1')).toMatchObject({ status: 'active', budgetTokens: 100_000, durationSec: 86400, models: ['claude-haiku-5-5'] });
+    expect(await ctx.store.getGrant('g1')).toMatchObject({ status: 'active', budgetTokens: 100_000, durationSec: 86400 });
   });
 });
 
@@ -173,20 +169,21 @@ describe('/tokens and App Home', () => {
 
     await ctx.send(fixture('block_actions_home', { ACTION_ID: 'grant_revoke', GRANT_ID: 'g1' }));
     expect(JSON.stringify(api.calls('views.publish').at(-1)?.body.view)).toContain('Revoked');
-    expect(ctx.keys.revoked).toEqual(['key_1']);
+    expect((await ctx.store.getGrant('g1'))?.status).toBe('revoked');
   });
 });
 
 describe('security', () => {
-  it('no outgoing Slack request or ack ever carries a key', async () => {
+  it('no outgoing Slack request, ack or stored value ever carries a key', async () => {
+    const secrets = await joinPeople(ctx.store, ['UOWNER', 'UREQ']);
     await borrowAndApprove();
     await ctx.send(fixture('slash_tokens'));
     await ctx.send(fixture('event_app_home_opened'));
     await ctx.send(fixture('block_actions_home', { ACTION_ID: 'grant_extend', GRANT_ID: 'g1' }));
     await ctx.send({ ...fixture('block_actions_dm', { ACTION_ID: 'grant_approve', GRANT_ID: 'g2' }) });
-    expect(ctx.keys.minted).toHaveLength(2);
-    expectNoKeys(api.requests.map((r) => r.raw), ctx.keys);
-    expectNoKeys(ctx.acks, ctx.keys);
-    expectNoKeys(ctx.store.dump(), ctx.keys);
+    expect((await ctx.store.getGrant('g2'))?.status).toBe('active');
+    expectNoKeys(api.requests.map((r) => r.raw), secrets);
+    expectNoKeys(ctx.acks, secrets);
+    expectNoKeys(ctx.store.dump(), secrets, { pattern: false });
   });
 });

@@ -10,9 +10,9 @@ export const ACTION = {
   extend: 'grant_extend',
 } as const;
 export const EDIT_MODAL = 'grant_edit_modal';
-export const EDIT_FIELDS = { tokens: 'tokens', duration: 'duration', models: 'models' } as const;
+export const EDIT_FIELDS = { tokens: 'tokens', duration: 'duration' } as const;
 
-const PROVIDER_NAME = { anthropic: 'Anthropic', openai: 'OpenAI' } as const;
+const PROVIDER_NAME = { anthropic: 'Anthropic' } as const;
 
 export type Message = { blocks: KnownBlock[]; text: string };
 
@@ -25,13 +25,12 @@ export function slackDate(isoDate: string): string {
   return `<!date^${unix}^{date_short_pretty} at {time}|${isoDate}>`;
 }
 
-function limitFields(g: Pick<GrantRecord, 'budgetTokens' | 'durationSec' | 'models'>): KnownBlock {
+function limitFields(g: Pick<GrantRecord, 'budgetTokens' | 'durationSec'>): KnownBlock {
   return {
     type: 'section',
     fields: [
       { type: 'mrkdwn', text: `*Budget*\n${formatTokens(g.budgetTokens)} tokens` },
       { type: 'mrkdwn', text: `*Duration*\n${formatDuration(g.durationSec)}` },
-      { type: 'mrkdwn', text: `*Models*\n${g.models.map((m) => `\`${m}\``).join(', ')}` },
     ],
   };
 }
@@ -87,16 +86,15 @@ export function approvalResolved(g: GrantRecord, outcome: 'approved' | 'auto_app
   };
 }
 
-export function loginCode(g: GrantRecord, code: string, cliCommand: string, opts: { edited: boolean; auto: boolean }): Message {
+export function loanApproved(g: GrantRecord, opts: { edited: boolean; auto: boolean }): Message {
   const how = opts.auto ? 'was auto-approved (they are on vacation)' : opts.edited ? 'was approved with edited limits' : 'was approved';
   const what = g.renewsGrantId ? 'renewal' : 'request';
   return {
-    text: `Your ${what} for <@${g.ownerSlackId}>'s ${PROVIDER_NAME[g.provider]} key ${how}. Run the login command within 15 minutes.`,
+    text: `Your ${what} to borrow from <@${g.ownerSlackId}> ${how}.`,
     blocks: [
-      md(`Your ${what} for *<@${g.ownerSlackId}>*'s *${PROVIDER_NAME[g.provider]}* key ${how}.`),
+      md(`Your ${what} to borrow from *<@${g.ownerSlackId}>* ${how}.`),
       limitFields(g),
-      md(`Run this within 15 minutes. The code works once:\n\`\`\`${cliCommand} login --code ${code}\`\`\``),
-      context(`Expires ${slackDate(g.expiresAt)}. Job, budget and expiry notifications come to you here.${g.renewsGrantId ? ' Your previous key for this grant is now revoked.' : ''}`),
+      context(`Expires ${slackDate(g.expiresAt)}.${g.renewsGrantId ? ' It replaces your previous loan.' : ''}`),
     ],
   };
 }
@@ -176,9 +174,7 @@ export function homeView(grants: GrantRecord[], viewerId: string, now: Date, not
   return { type: 'home', blocks: grantList(grants, viewerId, now, notice).blocks };
 }
 
-export function editModal(g: GrantRecord, modelOptions: string[], meta: { grantId: string; channel?: string; ts?: string }): View {
-  const options = [...new Set([...modelOptions, ...g.models])].map((m) => ({ text: { type: 'plain_text' as const, text: m }, value: m }));
-  const initial = options.filter((o) => g.models.includes(o.value));
+export function editModal(g: GrantRecord, meta: { grantId: string; channel?: string; ts?: string }): View {
   return {
     type: 'modal',
     callback_id: EDIT_MODAL,
@@ -201,17 +197,6 @@ export function editModal(g: GrantRecord, modelOptions: string[], meta: { grantI
         label: { type: 'plain_text', text: 'Duration' },
         hint: { type: 'plain_text', text: 'From approval, e.g. 12h, 3d or 1w' },
         element: { type: 'plain_text_input', action_id: 'value', initial_value: compactDuration(g.durationSec) },
-      },
-      {
-        type: 'input',
-        block_id: EDIT_FIELDS.models,
-        label: { type: 'plain_text', text: 'Allowed models' },
-        element: {
-          type: 'checkboxes',
-          action_id: 'value',
-          options,
-          ...(initial.length ? { initial_options: initial } : {}),
-        },
       },
     ],
   };
