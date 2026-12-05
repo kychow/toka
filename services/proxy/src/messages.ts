@@ -41,6 +41,17 @@ function requestModel(body: Buffer): string | undefined {
   return undefined;
 }
 
+/** choosePayer, retried once if the chosen payer's key vanished before it could be read. */
+async function choosePayerWithKey(ctx: ProxyContext, person: Person, now: Date) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const payer = await choosePayer(ctx.store, person.slackId, now);
+    if (!payer) return null;
+    const payerPerson = await ctx.store.getPerson(payer.payerSlackId);
+    if (payerPerson?.anthropicKeyEnc) return { payer, keyEnc: payerPerson.anthropicKeyEnc };
+  }
+  return null;
+}
+
 function upstreamHeaders(req: IncomingMessage, payerKey: string, bodyLength: number): OutgoingHttpHeaders {
   const out: OutgoingHttpHeaders = {};
   for (const [name, value] of Object.entries(req.headers)) {
@@ -81,17 +92,15 @@ export async function handleMessages(ctx: ProxyContext, req: IncomingMessage, re
   }
 
   const now = ctx.now();
-  const payer = await choosePayer(ctx.store, person.slackId, now);
-  if (!payer) {
+  const chosen = await choosePayerWithKey(ctx, person, now);
+  if (!chosen) {
     ctx.log(`proxy: ${person.slackId} is out of tokens`);
     return sendApiError(res, 402, 'billing_error', outOfTokensMessage(now), { 'x-should-retry': 'false' });
   }
-
-  const payerPerson = payer.payerSlackId === person.slackId ? person : await ctx.store.getPerson(payer.payerSlackId);
+  const { payer } = chosen;
   let payerKey: string;
   try {
-    if (!payerPerson?.anthropicKeyEnc) throw new Error('payer has no key');
-    payerKey = decryptSecret(payerPerson.anthropicKeyEnc, ctx.tokaSecret);
+    payerKey = decryptSecret(chosen.keyEnc, ctx.tokaSecret);
   } catch {
     ctx.log(`proxy: could not read the Anthropic key of ${payer.payerSlackId}`);
     return sendApiError(res, 500, 'api_error', "Toka: couldn't read the payer's Anthropic key.");
@@ -177,6 +186,9 @@ export async function handleMessages(ctx: ProxyContext, req: IncomingMessage, re
         void record(finish()).then(resolve);
       });
       upRes.on('error', () => res.destroy());
+      upRes.on('close', () => {
+        if (!upRes.complete) res.destroy();
+      });
     });
 
     upstreamReq.end(body);

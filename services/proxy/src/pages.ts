@@ -37,6 +37,10 @@ export function tooLargePage(opts: PageOptions) {
   return layout('Too large', '<h1>Too large</h1><p>That form was too large. Go back and try again.</p>', opts);
 }
 
+export function failedPage(opts: PageOptions) {
+  return layout('Something went wrong', '<h1>Something went wrong</h1><p>Something went wrong. Run <code>/toka join</code> in Slack for a new link.</p>', opts);
+}
+
 export function notFoundPage(opts: PageOptions) {
   return layout('Not found', '<h1>Not found</h1>', opts);
 }

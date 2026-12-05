@@ -45,6 +45,7 @@ export function usageFromJson(body: Buffer): SeenUsage | null {
 export class SseUsageParser {
   private decoder = new TextDecoder();
   private partial = '';
+  private skipLeadingLf = false;
   private data: string[] = [];
   private seen: SeenUsage | null = null;
 
@@ -64,6 +65,8 @@ export class SseUsageParser {
   }
 
   private feed(text: string) {
+    if (this.skipLeadingLf && text.startsWith('\n')) text = text.slice(1);
+    if (text) this.skipLeadingLf = text.endsWith('\r');
     const lines = (this.partial + text).split(/\r\n|\r|\n/);
     this.partial = lines.pop() ?? '';
     for (const l of lines) this.line(l);
