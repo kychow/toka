@@ -7,12 +7,16 @@ export const KEY_PATTERN = /\bsk-[A-Za-z0-9_-]{8,}|\btoka_[0-9a-f]{16,}/;
 
 export const config: GrantsConfig = {
   limits: { maxTokens: 50_000_000, maxDurationSec: 30 * 86400 },
+  publicUrl: 'http://toka.test:8787',
+  testMode: true,
 };
 
 const TEST_SECRET = 'f'.repeat(64);
 
-/** Joins each person with a fresh Toka key and a mock Anthropic key, and returns every plaintext. */
-export async function joinPeople(store: Store, slackIds: string[]): Promise<string[]> {
+export type JoinOptions = { monthlyLimit?: number; withKey?: boolean };
+
+/** Joins each person with a fresh Toka key and (by default) a mock Anthropic key, and returns every plaintext. */
+export async function joinPeople(store: Store, slackIds: string[], opts: JoinOptions = {}): Promise<string[]> {
   const secrets: string[] = [];
   for (const slackId of slackIds) {
     const tokaKey = newTokaKey();
@@ -22,13 +26,29 @@ export async function joinPeople(store: Store, slackIds: string[]): Promise<stri
     await store.upsertPerson({
       slackId,
       tokaKeyHash: sha256Hex(tokaKey),
-      anthropicKeyEnc: encryptSecret(anthropicKey, TEST_SECRET),
-      monthlyLimit: 10_000_000,
+      ...(opts.withKey === false ? {} : { anthropicKeyEnc: encryptSecret(anthropicKey, TEST_SECRET) }),
+      monthlyLimit: opts.monthlyLimit ?? 10_000_000,
       joinedAt: now,
       updatedAt: now,
     });
   }
   return secrets;
+}
+
+/** Records usage paid by `payerSlackId`, optionally against a loan. */
+export async function spend(store: Store, payerSlackId: string, counted: number, opts: { requester?: string; grantId?: string; at?: Date } = {}) {
+  await store.recordUsage({
+    at: (opts.at ?? new Date()).toISOString(),
+    requesterSlackId: opts.requester ?? payerSlackId,
+    payerSlackId,
+    ...(opts.grantId ? { grantId: opts.grantId } : {}),
+    model: 'claude-test',
+    input: counted,
+    output: 0,
+    cacheWrite: 0,
+    cacheRead: 0,
+    counted,
+  });
 }
 
 /** Fails if any of `secrets` appears in `haystack`, or, with `pattern`, anything key-shaped does. */

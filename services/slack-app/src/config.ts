@@ -12,6 +12,8 @@ const Env = z
     DATABASE_URL: z.string().optional(),
     MAX_TOKENS: z.string().default('50m'),
     MAX_DURATION: z.string().default('30d'),
+    PUBLIC_URL: z.string().url().default('http://localhost:8787'),
+    UPSTREAM_URL: z.string().url().default('http://localhost:9000'),
   })
   .superRefine((e, ctx) => {
     if (e.SOCKET_MODE === 'true' && !e.SLACK_APP_TOKEN) ctx.addIssue({ code: 'custom', path: ['SLACK_APP_TOKEN'], message: 'required in Socket Mode' });
@@ -34,5 +36,7 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
 export function grantsConfig(env: AppEnv): GrantsConfig {
   return {
     limits: { maxTokens: parseTokens(env.MAX_TOKENS)!, maxDurationSec: parseDuration(env.MAX_DURATION)! },
+    publicUrl: env.PUBLIC_URL,
+    testMode: env.UPSTREAM_URL !== 'https://api.anthropic.com',
   };
 }

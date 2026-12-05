@@ -9,7 +9,7 @@
     "id": "V0EDIT",
     "team_id": "T0CPK1H2R6G",
     "type": "modal",
-    "callback_id": "grant_edit_modal",
+    "callback_id": "loan_edit_modal",
     "private_metadata": "{\"grantId\":\"{{GRANT_ID}}\"}",
     "state": {
       "values": {
@@ -18,7 +18,7 @@
       }
     },
     "hash": "1700000004.def",
-    "title": { "type": "plain_text", "text": "Edit limits" },
+    "title": { "type": "plain_text", "text": "Edit loan" },
     "blocks": [],
     "app_id": "A0TOKA",
     "bot_id": "B0TOKA",
