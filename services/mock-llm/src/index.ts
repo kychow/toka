@@ -22,6 +22,9 @@ export type MockLlm = { url: string; close(): Promise<void> };
 
 const MAX_LOGGED_REQUESTS = 200;
 const STREAM_DELAY_MS = 15;
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+const TOO_LARGE = Symbol('too large');
+const INVALID = Symbol('invalid');
 
 const ERROR_TYPES: Record<number, string> = {
   400: 'invalid_request_error',
@@ -80,7 +83,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, limiter: RateLi
   const send = (status: number) => (entry.status = status);
 
   if (method === 'POST' && path === '/v1/messages') {
-    const body = await readJson(req);
+    const parsed = await readJson(req);
+    if (parsed === TOO_LARGE) return sendError(res, send(413), 'request body exceeds 32 MB');
+    const body = parsed === INVALID ? undefined : parsed;
     const request = (body ?? {}) as { model?: unknown; stream?: unknown; messages?: unknown };
     entry.model = typeof request.model === 'string' ? request.model : null;
     entry.stream = request.stream === true;
@@ -91,11 +96,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, limiter: RateLi
     const tag = parseTag(latestUserText(request.messages));
     const admission = limiter.admit(apiKey, tag.input + tag.cacheWrite, tag.output, Date.now());
     for (const [name, value] of Object.entries(admission.headers)) res.setHeader(name, value);
+    if (!admission.ok && admission.reason === 'too_large') {
+      return sendError(res, send(413), `Request alone exceeds the mock ${admission.kind} per minute limit`);
+    }
     if (!admission.ok) {
       res.setHeader('retry-after', String(admission.retryAfterSec));
       return sendError(res, send(429), `Mock rate limit exceeded (${admission.kind} per minute)`);
     }
-    if (tag.error !== undefined) {
+    if (tag.error !== undefined && tag.error >= 400 && tag.error <= 599) {
       if (tag.error === 429) res.setHeader('retry-after', '1');
       return sendError(res, send(tag.error), `Mock error ${tag.error}`);
     }
@@ -129,7 +137,9 @@ async function handleAdmin(
 ) {
   if (path === '/admin/rate-limits' && method === 'GET') return sendJson(res, 200, limiter.getConfig());
   if (path === '/admin/rate-limits' && (method === 'PUT' || method === 'POST')) {
-    const config = parseConfig(await readJson(req));
+    const parsed = await readJson(req);
+    if (parsed === TOO_LARGE) return sendError(res, 413, 'request body exceeds 32 MB');
+    const config = parseConfig(parsed === INVALID ? undefined : parsed);
     if (typeof config === 'string') return sendError(res, 400, config);
     limiter.setConfig(config);
     return sendJson(res, 200, limiter.getConfig());
@@ -191,7 +201,7 @@ async function stream(res: ServerResponse, status: number, model: string, text: 
     ['content_block_stop', { type: 'content_block_stop', index: 0 }],
     [
       'message_delta',
-      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: tag.output } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: usage(tag, tag.output) },
     ],
     ['message_stop', { type: 'message_stop' }],
   ];
@@ -215,11 +225,16 @@ function sendError(res: ServerResponse, status: number, messageText: string) {
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size <= MAX_BODY_BYTES) chunks.push(chunk as Buffer);
+  }
+  if (size > MAX_BODY_BYTES) return TOO_LARGE;
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
-    return undefined;
+    return INVALID;
   }
 }
 
