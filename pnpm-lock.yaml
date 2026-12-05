@@ -43,12 +43,6 @@ importers:
         specifier: ^8.15.0
         version: 8.23.1
 
-  packages/fakes:
-    dependencies:
-      '@tokenshare/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-
   packages/slack:
     dependencies:
       '@slack/web-api':
@@ -81,25 +75,12 @@ importers:
       '@tokenshare/db':
         specifier: workspace:*
         version: link:../../packages/db
-      '@tokenshare/fakes':
-        specifier: workspace:*
-        version: link:../../packages/fakes
       '@tokenshare/slack':
         specifier: workspace:*
         version: link:../../packages/slack
-      pg:
-        specifier: ^8.16.0
-        version: 8.23.1
       zod:
         specifier: ^4.1.0
         version: 4.6.7
-    devDependencies:
-      '@electric-sql/pglite':
-        specifier: ^0.3.16
-        version: 0.3.16
-      '@types/pg':
-        specifier: ^8.15.0
-        version: 8.23.1
 
 packages:
 

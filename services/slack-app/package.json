@@ -12,14 +12,8 @@
     "@slack/bolt": "^5.2.0",
     "@tokenshare/contracts": "workspace:*",
     "@tokenshare/db": "workspace:*",
-    "@tokenshare/fakes": "workspace:*",
     "@tokenshare/slack": "workspace:*",
-    "pg": "^8.16.0",
     "zod": "^4.1.0",
     "@slack/types": "^3.3.1"
-  },
-  "devDependencies": {
-    "@electric-sql/pglite": "^0.3.16",
-    "@types/pg": "^8.15.0"
   }
 }
