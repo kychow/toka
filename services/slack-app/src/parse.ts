@@ -1,6 +1,6 @@
 import type { Provider } from '@tokenshare/contracts';
 
-export const USAGE = 'Usage: `/borrow @owner <anthropic|openai> <tokens> <duration>`  e.g. `/borrow @sean anthropic 500k 3d`';
+export const USAGE = 'Usage: `/borrow @owner anthropic <tokens> <duration>`  e.g. `/borrow @sean anthropic 500k 3d`';
 
 export type Limits = { maxTokens: number; maxDurationSec: number };
 
@@ -58,7 +58,7 @@ export function parseBorrow(text: string, limits: Limits): ParseResult<BorrowReq
   if (!ownerSlackId) return fail(`\`${ownerRaw}\` isn't a Slack user mention. Type @ and pick the owner from the list.`);
 
   const provider = providerRaw.toLowerCase();
-  if (provider !== 'anthropic' && provider !== 'openai') return fail(`Provider must be \`anthropic\` or \`openai\`, not \`${providerRaw}\`.`);
+  if (provider !== 'anthropic') return fail(`Provider must be \`anthropic\`, not \`${providerRaw}\`.`);
 
   const budgetTokens = parseTokens(tokensRaw);
   if (!budgetTokens) return fail(`\`${tokensRaw}\` isn't a token amount. Use a number like \`500k\` or \`2m\`.`);

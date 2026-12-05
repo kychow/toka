@@ -6,10 +6,10 @@
   "exports": { ".": "./src/index.ts" },
   "dependencies": {
     "@tokenshare/contracts": "workspace:*",
-    "pg": "^8.16.0"
+    "pg": "^8.16.0",
+    "@electric-sql/pglite": "^0.3.16"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.3.16",
     "@types/pg": "^8.15.0"
   }
 }

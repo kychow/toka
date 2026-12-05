@@ -2,7 +2,17 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { GrantStatus } from '@tokenshare/contracts';
-import { defaultOwnerSettings, type AuditEntry, type GrantPatch, type GrantRecord, type OwnerSettings, type RevealRecord, type Store } from './types.ts';
+import {
+  defaultOwnerSettings,
+  type AuditEntry,
+  type GrantPatch,
+  type GrantRecord,
+  type JoinCode,
+  type OwnerSettings,
+  type Person,
+  type Store,
+  type UsageRow,
+} from './types.ts';
 
 /** Anything with pg's `query` shape: a pg Pool/Client, or PGlite in tests. */
 export interface Queryable {
@@ -32,25 +42,41 @@ function rowToGrant(r: any): GrantRecord {
     ownerSlackId: r.owner_slack_id,
     requesterSlackId: r.requester_slack_id,
     provider: r.provider,
-    models: r.models,
     budgetTokens: Number(r.budget_tokens),
     durationSec: Number(r.duration_sec),
     expiresAt: iso(r.expires_at),
     status: r.status,
     createdAt: iso(r.created_at),
-    ...(r.litellm_key_id ? { litellmKeyId: r.litellm_key_id } : {}),
     ...(r.renews_grant_id ? { renewsGrantId: r.renews_grant_id } : {}),
     ...(r.owner_msg_channel && r.owner_msg_ts ? { ownerMessage: { channel: r.owner_msg_channel, ts: r.owner_msg_ts } } : {}),
   };
 }
 
+function rowToPerson(r: any): Person {
+  return {
+    slackId: r.slack_id,
+    tokaKeyHash: r.toka_key_hash,
+    ...(r.anthropic_key_enc ? { anthropicKeyEnc: r.anthropic_key_enc } : {}),
+    monthlyLimit: Number(r.monthly_limit),
+    joinedAt: iso(r.joined_at),
+    updatedAt: iso(r.updated_at),
+  };
+}
+
+function rowToJoinCode(r: any): JoinCode {
+  return {
+    codeHash: r.code_hash,
+    slackId: r.slack_id,
+    expiresAt: iso(r.expires_at),
+    ...(r.used_at ? { usedAt: iso(r.used_at) } : {}),
+  };
+}
+
 const PATCH_COLUMNS: Record<keyof GrantPatch, string> = {
   status: 'status',
-  litellmKeyId: 'litellm_key_id',
   expiresAt: 'expires_at',
   budgetTokens: 'budget_tokens',
   durationSec: 'duration_sec',
-  models: 'models',
 };
 
 export class PgStore implements Store {
@@ -58,11 +84,11 @@ export class PgStore implements Store {
 
   async createGrant(g: GrantRecord) {
     await this.db.query(
-      `INSERT INTO ts.grants (id, owner_slack_id, requester_slack_id, provider, models, budget_tokens, duration_sec,
-         expires_at, status, litellm_key_id, renews_grant_id, created_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-      [g.id, g.ownerSlackId, g.requesterSlackId, g.provider, g.models, g.budgetTokens, g.durationSec, g.expiresAt, g.status,
-        g.litellmKeyId ?? null, g.renewsGrantId ?? null, g.createdAt],
+      `INSERT INTO ts.grants (id, owner_slack_id, requester_slack_id, provider, budget_tokens, duration_sec,
+         expires_at, status, renews_grant_id, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [g.id, g.ownerSlackId, g.requesterSlackId, g.provider, g.budgetTokens, g.durationSec, g.expiresAt, g.status,
+        g.renewsGrantId ?? null, g.createdAt],
     );
   }
 
@@ -117,24 +143,6 @@ export class PgStore implements Store {
     );
   }
 
-  async insertReveal(r: RevealRecord) {
-    await this.db.query(
-      'INSERT INTO ts.key_reveals (token_hash, grant_id, ciphertext, iv, auth_tag, expires_at) VALUES ($1,$2,$3,$4,$5,$6)',
-      [r.tokenHash, r.grantId, r.ciphertext, r.iv, r.authTag, r.expiresAt],
-    );
-  }
-
-  async takeReveal(tokenHash: string, now: Date) {
-    const { rows } = await this.db.query(
-      `UPDATE ts.key_reveals SET redeemed_at = $2
-       WHERE token_hash = $1 AND redeemed_at IS NULL AND expires_at > $2 RETURNING *`,
-      [tokenHash, now.toISOString()],
-    );
-    const r = rows[0];
-    if (!r) return null;
-    return { tokenHash: r.token_hash, grantId: r.grant_id, ciphertext: r.ciphertext, iv: r.iv, authTag: r.auth_tag, expiresAt: iso(r.expires_at), redeemedAt: iso(r.redeemed_at) };
-  }
-
   async audit(e: Omit<AuditEntry, 'at' | 'detail'> & { detail?: Record<string, unknown> }) {
     await this.db.query('INSERT INTO ts.audit_log (actor_slack_id, action, grant_id, detail) VALUES ($1,$2,$3,$4)', [
       e.actorSlackId, e.action, e.grantId ?? null, JSON.stringify(e.detail ?? {}),
@@ -152,5 +160,69 @@ export class PgStore implements Store {
       detail: typeof r.detail === 'string' ? JSON.parse(r.detail) : r.detail,
       ...(r.grant_id ? { grantId: r.grant_id } : {}),
     }));
+  }
+
+  async getPerson(slackId: string) {
+    const { rows } = await this.db.query('SELECT * FROM ts.people WHERE slack_id = $1', [slackId]);
+    return rows[0] ? rowToPerson(rows[0]) : null;
+  }
+
+  async getPersonByKeyHash(tokaKeyHash: string) {
+    const { rows } = await this.db.query('SELECT * FROM ts.people WHERE toka_key_hash = $1', [tokaKeyHash]);
+    return rows[0] ? rowToPerson(rows[0]) : null;
+  }
+
+  async upsertPerson(p: Person) {
+    await this.db.query(
+      `INSERT INTO ts.people (slack_id, toka_key_hash, anthropic_key_enc, monthly_limit, joined_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (slack_id) DO UPDATE SET toka_key_hash = $2, anthropic_key_enc = $3, monthly_limit = $4,
+         joined_at = $5, updated_at = $6`,
+      [p.slackId, p.tokaKeyHash, p.anthropicKeyEnc ?? null, p.monthlyLimit, p.joinedAt, p.updatedAt],
+    );
+  }
+
+  async insertJoinCode(c: JoinCode) {
+    await this.db.query('INSERT INTO ts.join_codes (code_hash, slack_id, expires_at, used_at) VALUES ($1,$2,$3,$4)', [
+      c.codeHash, c.slackId, c.expiresAt, c.usedAt ?? null,
+    ]);
+  }
+
+  async peekJoinCode(codeHash: string, now: Date) {
+    const { rows } = await this.db.query(
+      'SELECT * FROM ts.join_codes WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2',
+      [codeHash, now.toISOString()],
+    );
+    return rows[0] ? rowToJoinCode(rows[0]) : null;
+  }
+
+  async useJoinCode(codeHash: string, now: Date) {
+    const { rows } = await this.db.query(
+      `UPDATE ts.join_codes SET used_at = $2
+       WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2 RETURNING *`,
+      [codeHash, now.toISOString()],
+    );
+    return rows[0] ? rowToJoinCode(rows[0]) : null;
+  }
+
+  async recordUsage(u: UsageRow) {
+    await this.db.query(
+      `INSERT INTO ts.usage (at, requester_slack_id, payer_slack_id, grant_id, model, input, output, cache_write, cache_read, counted)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [u.at, u.requesterSlackId, u.payerSlackId, u.grantId ?? null, u.model, u.input, u.output, u.cacheWrite, u.cacheRead, u.counted],
+    );
+  }
+
+  async sumCountedByPayer(payerSlackId: string, from: Date, to: Date) {
+    const { rows } = await this.db.query(
+      'SELECT COALESCE(SUM(counted), 0) AS total FROM ts.usage WHERE payer_slack_id = $1 AND at >= $2 AND at < $3',
+      [payerSlackId, from.toISOString(), to.toISOString()],
+    );
+    return Number(rows[0].total);
+  }
+
+  async sumCountedByGrant(grantId: string) {
+    const { rows } = await this.db.query('SELECT COALESCE(SUM(counted), 0) AS total FROM ts.usage WHERE grant_id = $1', [grantId]);
+    return Number(rows[0].total);
   }
 }

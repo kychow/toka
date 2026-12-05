@@ -1,13 +1,27 @@
 import type { GrantStatus } from '@tokenshare/contracts';
-import { defaultOwnerSettings, type AuditEntry, type GrantPatch, type GrantRecord, type OwnerSettings, type RevealRecord, type Store } from './types.ts';
+import {
+  defaultOwnerSettings,
+  type AuditEntry,
+  type GrantPatch,
+  type GrantRecord,
+  type JoinCode,
+  type OwnerSettings,
+  type Person,
+  type Store,
+  type UsageRow,
+} from './types.ts';
 
 const clone = <T>(v: T): T => structuredClone(v);
+
+const isLive = (c: JoinCode, now: Date) => !c.usedAt && new Date(c.expiresAt) > now;
 
 /** In-memory Store for unit tests and local runs without Postgres. */
 export class MemoryStore implements Store {
   private grants = new Map<string, GrantRecord>();
   private settings = new Map<string, OwnerSettings>();
-  private reveals = new Map<string, RevealRecord>();
+  private people = new Map<string, Person>();
+  private joinCodes = new Map<string, JoinCode>();
+  private usage: UsageRow[] = [];
   private auditLog: AuditEntry[] = [];
 
   async createGrant(g: GrantRecord) {
@@ -48,17 +62,6 @@ export class MemoryStore implements Store {
     this.settings.set(s.ownerSlackId, clone(s));
   }
 
-  async insertReveal(r: RevealRecord) {
-    this.reveals.set(r.tokenHash, clone(r));
-  }
-
-  async takeReveal(tokenHash: string, now: Date) {
-    const r = this.reveals.get(tokenHash);
-    if (!r || r.redeemedAt || new Date(r.expiresAt) <= now) return null;
-    r.redeemedAt = now.toISOString();
-    return clone(r);
-  }
-
   async audit(e: Omit<AuditEntry, 'at' | 'detail'> & { detail?: Record<string, unknown> }) {
     this.auditLog.push({ at: new Date().toISOString(), detail: {}, ...clone(e) } as AuditEntry);
   }
@@ -67,8 +70,62 @@ export class MemoryStore implements Store {
     return this.auditLog.filter((e) => !grantId || e.grantId === grantId).map(clone);
   }
 
+  async getPerson(slackId: string) {
+    const p = this.people.get(slackId);
+    return p ? clone(p) : null;
+  }
+
+  async getPersonByKeyHash(tokaKeyHash: string) {
+    const p = [...this.people.values()].find((x) => x.tokaKeyHash === tokaKeyHash);
+    return p ? clone(p) : null;
+  }
+
+  async upsertPerson(p: Person) {
+    const clash = [...this.people.values()].find((x) => x.tokaKeyHash === p.tokaKeyHash && x.slackId !== p.slackId);
+    if (clash) throw new Error('toka key hash already in use');
+    this.people.set(p.slackId, clone(p));
+  }
+
+  async insertJoinCode(c: JoinCode) {
+    if (this.joinCodes.has(c.codeHash)) throw new Error('join code exists');
+    this.joinCodes.set(c.codeHash, clone(c));
+  }
+
+  async peekJoinCode(codeHash: string, now: Date) {
+    const c = this.joinCodes.get(codeHash);
+    return c && isLive(c, now) ? clone(c) : null;
+  }
+
+  async useJoinCode(codeHash: string, now: Date) {
+    const c = this.joinCodes.get(codeHash);
+    if (!c || !isLive(c, now)) return null;
+    c.usedAt = now.toISOString();
+    return clone(c);
+  }
+
+  async recordUsage(u: UsageRow) {
+    this.usage.push(clone(u));
+  }
+
+  async sumCountedByPayer(payerSlackId: string, from: Date, to: Date) {
+    return this.usage
+      .filter((u) => u.payerSlackId === payerSlackId && new Date(u.at) >= from && new Date(u.at) < to)
+      .reduce((sum, u) => sum + u.counted, 0);
+  }
+
+  async sumCountedByGrant(grantId: string) {
+    return this.usage.filter((u) => u.grantId === grantId).reduce((sum, u) => sum + u.counted, 0);
+  }
+
   /** Test helper: every stored value, for leak scans. */
   dump() {
-    return { grants: [...this.grants.values()], reveals: [...this.reveals.values()], audit: this.auditLog, settings: [...this.settings.values()] };
+    return {
+      grants: [...this.grants.values()],
+      people: [...this.people.values()],
+      joinCodes: [...this.joinCodes.values()],
+      usage: this.usage,
+      audit: this.auditLog,
+      settings: [...this.settings.values()],
+    };
   }
 }

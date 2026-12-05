@@ -2,8 +2,6 @@ import { z } from 'zod';
 import type { GrantsConfig } from './grants.ts';
 import { parseDuration, parseTokens } from './parse.ts';
 
-const list = (s: string) => s.split(',').map((m) => m.trim()).filter(Boolean);
-
 const Env = z
   .object({
     SLACK_BOT_TOKEN: z.string().startsWith('xoxb-'),
@@ -12,11 +10,6 @@ const Env = z
     SOCKET_MODE: z.enum(['true', 'false']).default('true'),
     PORT: z.coerce.number().int().default(3000),
     DATABASE_URL: z.string().optional(),
-    TOKENSHARE_FAKE_KEYS: z.enum(['0', '1']).default('0'),
-    TOKENSHARE_CLI: z.string().default('tokenshare'),
-    // Must match model names in the LiteLLM proxy config.
-    MODELS_ANTHROPIC: z.string().default('claude-opus-5-5,claude-sonnet-5-5,claude-haiku-5-5'),
-    MODELS_OPENAI: z.string().default(''),
     MAX_TOKENS: z.string().default('50m'),
     MAX_DURATION: z.string().default('30d'),
   })
@@ -40,8 +33,6 @@ export function loadEnv(env: NodeJS.ProcessEnv = process.env): AppEnv {
 
 export function grantsConfig(env: AppEnv): GrantsConfig {
   return {
-    defaultModels: { anthropic: list(env.MODELS_ANTHROPIC), openai: list(env.MODELS_OPENAI) },
     limits: { maxTokens: parseTokens(env.MAX_TOKENS)!, maxDurationSec: parseDuration(env.MAX_DURATION)! },
-    cliCommand: env.TOKENSHARE_CLI,
   };
 }

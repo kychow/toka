@@ -1,10 +1,7 @@
 /** Entry point: `pnpm --filter @tokenshare/slack-app dev`. */
 import { LogLevel } from '@slack/bolt';
-import { FakeKeyService } from '@tokenshare/fakes';
-import { MemoryStore, PgStore, migrate, type Store } from '@tokenshare/db';
-import type { KeyService } from '@tokenshare/contracts';
+import { openStore } from '@tokenshare/db';
 import { fileURLToPath } from 'node:url';
-import pg from 'pg';
 import { createSlackApp } from './app.ts';
 import { grantsConfig, loadEnv } from './config.ts';
 
@@ -15,24 +12,7 @@ try {
 
 const env = loadEnv();
 
-let store: Store;
-if (env.DATABASE_URL) {
-  const pool = new pg.Pool({ connectionString: env.DATABASE_URL });
-  await migrate(pool);
-  store = new PgStore(pool);
-} else {
-  console.warn('DATABASE_URL not set: using an in-memory store; grants vanish on restart.');
-  store = new MemoryStore();
-}
-
-let keys: KeyService;
-if (env.TOKENSHARE_FAKE_KEYS === '1') {
-  console.warn('TOKENSHARE_FAKE_KEYS=1: approvals mint fake keys that no gateway accepts.');
-  keys = new FakeKeyService();
-} else {
-  // Workstream A (packages/keys) provides the LiteLLM-backed KeyService.
-  throw new Error('No KeyService yet: set TOKENSHARE_FAKE_KEYS=1 until packages/keys lands.');
-}
+const { store } = await openStore({ databaseUrl: env.DATABASE_URL });
 
 const socketMode = env.SOCKET_MODE === 'true';
 const { app } = createSlackApp({
@@ -42,7 +22,6 @@ const { app } = createSlackApp({
     logLevel: LogLevel.INFO,
   },
   store,
-  keys,
   config: grantsConfig(env),
 });
 
