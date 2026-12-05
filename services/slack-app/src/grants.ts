@@ -4,20 +4,22 @@
  * its status: no key is created or sent.
  */
 import { randomUUID } from 'node:crypto';
-import type { Notifier } from '@tokenshare/contracts';
-import type { GrantRecord, Store } from '@tokenshare/db';
+import { isActiveLoan, loanLeft, monthStart, nextMonthStart, ownLeft, type GrantRecord, type Store } from '@tokenshare/db';
 import type { SlackDM } from '@tokenshare/slack';
 import * as ui from './blocks.ts';
 import { checkLimits, type BorrowRequest, type Limits } from './parse.ts';
 
 export type GrantsConfig = {
   limits: Limits;
+  /** Base URL of the proxy, used in setup links. */
+  publicUrl: string;
+  /** True while Toka talks to the fake Anthropic server. */
+  testMode: boolean;
 };
 
 export type GrantsDeps = {
   store: Store;
   slack: SlackDM;
-  notifier: Notifier;
   config: GrantsConfig;
   now?: () => Date;
   newId?: () => string;
@@ -26,10 +28,15 @@ export type GrantsDeps = {
 
 export type Edits = { budgetTokens: number; durationSec: number };
 
-export type Result<T = GrantRecord> = { ok: true; grant: T } | { ok: false; error: string };
-export type BorrowResult = { ok: true; grant: GrantRecord; autoApproved: boolean } | { ok: false; error: string };
+export type Result = { ok: true; grant: GrantRecord } | { ok: false; error: string };
 
 const fail = (error: string) => ({ ok: false as const, error });
+
+export const NOT_JOINED = 'Run `/toka join` first.';
+export const cantLend = (slackId: string) => `<@${slackId}> can't lend yet: they haven't added an Anthropic key to Toka.`;
+export const SELF_BORROW = "You can't borrow from yourself.";
+
+const decided = (status: string | undefined) => `This request was already ${status === 'active' ? 'approved' : (status ?? 'removed')}.`;
 
 export class GrantService {
   private readonly now: () => Date;
@@ -40,32 +47,36 @@ export class GrantService {
     this.newId = d.newId ?? (() => `g_${randomUUID()}`);
   }
 
-  /** `/borrow`: create a pending grant, then auto-approve or ask the owner. */
-  async requestBorrow(requesterSlackId: string, req: BorrowRequest): Promise<BorrowResult> {
-    if (req.ownerSlackId === requesterSlackId) return fail("You can't borrow your own key.");
-    const grant = await this.createPending({
-      ownerSlackId: req.ownerSlackId,
-      requesterSlackId,
-      provider: req.provider,
-      budgetTokens: req.budgetTokens,
-      durationSec: req.durationSec,
-    });
+  /** `/toka borrow`: create a pending loan and ask the lender. */
+  async requestBorrow(requesterSlackId: string, req: BorrowRequest): Promise<Result> {
+    if (!(await this.d.store.getPerson(requesterSlackId))) return fail(NOT_JOINED);
+    if (req.ownerSlackId === requesterSlackId) return fail(SELF_BORROW);
+    if (!(await this.d.store.getPerson(req.ownerSlackId))?.anthropicKeyEnc) return fail(cantLend(req.ownerSlackId));
+    const over = checkLimits(req.budgetTokens, req.durationSec, this.d.config.limits);
+    if (over) return fail(over);
+    const grant = await this.createPending({ ...req, requesterSlackId, provider: 'anthropic' });
     await this.d.store.audit({ actorSlackId: requesterSlackId, action: 'requested', grantId: grant.id, detail: { ...req } });
-    return this.route(grant);
+    return this.askLender(grant);
   }
 
-  /** Extend = a renewal grant with the same limits. The owner approves it directly; a requester asks for it. */
-  async extend(grantId: string, actorSlackId: string): Promise<BorrowResult> {
+  /**
+   * Lender: replace the loan now with a fresh one of the same size and duration.
+   * Borrower: send the lender an approval request for that renewal.
+   */
+  async extend(grantId: string, actorSlackId: string): Promise<Result> {
     const old = await this.d.store.getGrant(grantId);
-    if (!old) return fail('That grant no longer exists.');
-    const isOwner = old.ownerSlackId === actorSlackId;
-    if (!isOwner && old.requesterSlackId !== actorSlackId) return fail('Only the owner or the borrower can extend this key.');
-    if (old.status !== 'active' || new Date(old.expiresAt) <= this.now()) return fail('Only an active key can be extended. Run `/borrow` for a new one.');
+    if (!old) return fail('That loan no longer exists.');
+    const isLender = old.ownerSlackId === actorSlackId;
+    if (!isLender && old.requesterSlackId !== actorSlackId) return fail('Only the lender or the borrower can extend this loan.');
+    if (old.status !== 'active' || new Date(old.expiresAt) <= this.now()) return fail('Only an active loan can be extended. Use `/toka borrow` for a new one.');
     const open = (await this.d.store.listGrantsFor(old.requesterSlackId)).find((g) => g.renewsGrantId === old.id && g.status === 'pending');
     if (open) {
-      if (!isOwner) return fail(`An extension is already waiting for <@${old.ownerSlackId}>.`);
-      const r = await this.approve(open.id, actorSlackId);
-      return r.ok ? { ok: true, grant: r.grant, autoApproved: false } : r;
+      if (!isLender) return fail(`An extension is already waiting for <@${old.ownerSlackId}>.`);
+      return this.approve(open.id, actorSlackId);
+    }
+    if (isLender) {
+      const short = await this.capacityError(old, old.budgetTokens, false);
+      if (short) return fail(short);
     }
     const renewal = await this.createPending({
       ownerSlackId: old.ownerSlackId,
@@ -76,48 +87,74 @@ export class GrantService {
       renewsGrantId: old.id,
     });
     await this.d.store.audit({ actorSlackId, action: 'renewal_requested', grantId: renewal.id, detail: { renews: old.id } });
-    if (isOwner) {
-      const r = await this.approve(renewal.id, actorSlackId);
-      return r.ok ? { ok: true, grant: r.grant, autoApproved: false } : r;
-    }
-    return this.route(renewal);
+    return isLender ? this.approve(renewal.id, actorSlackId) : this.askLender(renewal);
   }
 
-  /** Owner clicks Approve, or submits the Edit limits modal. */
+  /** Lender clicks Approve, or submits the Edit modal. */
   async approve(grantId: string, actorSlackId: string, edits?: Edits): Promise<Result> {
     const g = await this.d.store.getGrant(grantId);
     if (!g) return fail('That request no longer exists.');
-    if (g.ownerSlackId !== actorSlackId) return fail('Only the key owner can approve this request.');
-    if (g.status !== 'pending') return fail(`This request was already ${g.status === 'active' ? 'approved' : g.status}.`);
+    if (g.ownerSlackId !== actorSlackId) return fail(`Only <@${g.ownerSlackId}> can approve this request.`);
+    if (g.status !== 'pending') return fail(decided(g.status));
     if (edits) {
       const over = checkLimits(edits.budgetTokens, edits.durationSec, this.d.config.limits);
       if (over) return fail(over);
     }
-    return this.activate(g, actorSlackId, 'approved', edits);
+    const short = await this.capacityError(g, edits?.budgetTokens ?? g.budgetTokens, !g.renewsGrantId);
+    if (short) return fail(short);
+    return this.activate(g, actorSlackId, edits);
+  }
+
+  /**
+   * Why the lender can't lend `tokens` on this loan right now, or null if they can.
+   * Extending frees what the loan being replaced still has reserved.
+   */
+  async capacityError(g: GrantRecord, tokens: number, canEdit: boolean): Promise<string | null> {
+    const lender = await this.d.store.getPerson(g.ownerSlackId);
+    if (!lender?.anthropicKeyEnc) return 'Add an Anthropic key with `/toka join` before you lend.';
+    const replacing = g.renewsGrantId ?? (g.status === 'active' ? g.id : undefined);
+    const available = replacing
+      ? await this.leftWithout(g.ownerSlackId, lender.monthlyLimit, replacing)
+      : await ownLeft(this.d.store, g.ownerSlackId, this.now());
+    return available < tokens ? ui.notEnoughLeft(available, canEdit) : null;
+  }
+
+  /** `ownLeft`, as if the loan `freedGrantId` had already ended. */
+  private async leftWithout(lenderSlackId: string, monthlyLimit: number, freedGrantId: string): Promise<number> {
+    const now = this.now();
+    const spent = await this.d.store.sumCountedByPayer(lenderSlackId, monthStart(now), nextMonthStart(now));
+    let reserved = 0;
+    for (const loan of await this.d.store.listActiveGrants(lenderSlackId)) {
+      if (loan.ownerSlackId !== lenderSlackId || loan.id === freedGrantId) continue;
+      if (await isActiveLoan(this.d.store, loan, now)) reserved += await loanLeft(this.d.store, loan);
+    }
+    return Math.max(0, monthlyLimit - spent - reserved);
   }
 
   async deny(grantId: string, actorSlackId: string): Promise<Result> {
     const g = await this.d.store.getGrant(grantId);
     if (!g) return fail('That request no longer exists.');
-    if (g.ownerSlackId !== actorSlackId) return fail('Only the key owner can deny this request.');
+    if (g.ownerSlackId !== actorSlackId) return fail(`Only <@${g.ownerSlackId}> can deny this request.`);
     const denied = await this.d.store.transitionGrant(g.id, 'pending', { status: 'denied' });
-    if (!denied) return fail(`This request was already ${g.status === 'active' ? 'approved' : g.status}.`);
+    if (!denied) return fail(decided((await this.d.store.getGrant(g.id))?.status));
     await this.d.store.audit({ actorSlackId, action: 'denied', grantId: g.id });
-    await this.safely(() => this.d.notifier.send({ kind: 'denied', grantId: g.id }));
-    await this.updateOwnerMessage(denied, ui.approvalResolved(denied, 'denied'));
+    await this.dm(denied.requesterSlackId, ui.loanDenied(denied));
+    await this.updateLenderMessage(denied, ui.approvalResolved(denied, 'denied'));
     return { ok: true, grant: denied };
   }
 
-  /** Owner revokes, or the borrower gives the key back. */
+  /** Lender ends the loan, or the borrower gives it back. The other person gets a DM. */
   async revoke(grantId: string, actorSlackId: string): Promise<Result> {
     const g = await this.d.store.getGrant(grantId);
-    if (!g) return fail('That grant no longer exists.');
-    if (g.ownerSlackId !== actorSlackId && g.requesterSlackId !== actorSlackId) return fail('Only the owner or the borrower can revoke this key.');
-    if (g.status !== 'active') return fail(`This key is already ${g.status}.`);
+    if (!g) return fail('That loan no longer exists.');
+    const byLender = g.ownerSlackId === actorSlackId;
+    if (!byLender && g.requesterSlackId !== actorSlackId) return fail('Only the lender or the borrower can end this loan.');
+    if (g.status !== 'active') return fail(`This loan has already ${g.status === 'revoked' ? 'ended' : g.status}.`);
     const revoked = await this.d.store.transitionGrant(g.id, 'active', { status: 'revoked' });
-    if (!revoked) return fail('This key changed state while revoking; check `/tokens`.');
-    await this.d.store.audit({ actorSlackId, action: 'revoked', grantId: g.id, detail: { by: actorSlackId === g.ownerSlackId ? 'owner' : 'requester' } });
-    await this.safely(() => this.d.notifier.send({ kind: 'revoked', grantId: g.id }));
+    if (!revoked) return fail('This loan changed while ending it. Check `/toka status`.');
+    await this.d.store.audit({ actorSlackId, action: 'revoked', grantId: g.id, detail: { by: byLender ? 'lender' : 'borrower' } });
+    if (byLender) await this.dm(revoked.requesterSlackId, ui.loanEndedByLender(revoked));
+    else await this.dm(revoked.ownerSlackId, ui.loanGivenBack(revoked));
     return { ok: true, grant: revoked };
   }
 
@@ -125,11 +162,25 @@ export class GrantService {
     return this.d.store.getGrant(grantId);
   }
 
-  async listFor(slackId: string) {
-    return this.d.store.listGrantsFor(slackId);
+  /** The numbers and loans `/toka status` and the Home tab show. */
+  async status(slackId: string): Promise<ui.Status> {
+    const now = this.now();
+    const person = await this.d.store.getPerson(slackId);
+    const live = (await this.d.store.listActiveGrants(slackId)).filter((g) => new Date(g.expiresAt) > now);
+    const rows = async (gs: GrantRecord[]) => Promise.all(gs.map(async (grant) => ({ grant, left: await loanLeft(this.d.store, grant) })));
+    const lent = await rows(live.filter((g) => g.ownerSlackId === slackId));
+    const borrowed = await rows(live.filter((g) => g.requesterSlackId === slackId));
+    return {
+      joined: Boolean(person),
+      limit: person?.monthlyLimit ?? 0,
+      used: await this.d.store.sumCountedByPayer(slackId, monthStart(now), nextMonthStart(now)),
+      lentOut: lent.reduce((sum, r) => sum + r.left, 0),
+      left: await ownLeft(this.d.store, slackId, now),
+      resets: nextMonthStart(now),
+      lent,
+      borrowed,
+    };
   }
-
-  // --- internals ---
 
   private async createPending(p: Omit<GrantRecord, 'id' | 'status' | 'createdAt' | 'expiresAt'>): Promise<GrantRecord> {
     const now = this.now();
@@ -138,65 +189,49 @@ export class GrantService {
       id: this.newId(),
       status: 'pending',
       createdAt: now.toISOString(),
-      // Provisional; recomputed from durationSec when approved.
       expiresAt: new Date(now.getTime() + p.durationSec * 1000).toISOString(),
     };
     await this.d.store.createGrant(grant);
     return grant;
   }
 
-  /** Auto-approve under the owner's vacation limit, otherwise DM the owner for a decision. */
-  private async route(grant: GrantRecord): Promise<BorrowResult> {
-    const settings = await this.d.store.getOwnerSettings(grant.ownerSlackId);
-    const auto = settings.vacationMode && settings.autoApproveLimitTokens > 0 && grant.budgetTokens <= settings.autoApproveLimitTokens;
-    if (auto) {
-      const r = await this.activate(grant, grant.ownerSlackId, 'auto_approved');
-      if (!r.ok) return r;
-      if (settings.backupApproverSlackId) {
-        const notice = ui.backupApproverNotice(r.grant);
-        await this.safely(() => this.d.slack.postDM(settings.backupApproverSlackId!, notice.blocks, notice.text));
-      }
-      return { ok: true, grant: r.grant, autoApproved: true };
-    }
-    const msg = ui.approvalRequest(grant);
+  private async askLender(grant: GrantRecord): Promise<Result> {
+    const msg = ui.approvalRequest(grant, await ownLeft(this.d.store, grant.ownerSlackId, this.now()));
     const ref = await this.d.slack.postDM(grant.ownerSlackId, msg.blocks, msg.text);
     await this.d.store.setOwnerMessage(grant.id, ref);
-    return { ok: true, grant: { ...grant, ownerMessage: ref }, autoApproved: false };
+    return { ok: true, grant: { ...grant, ownerMessage: ref } };
   }
 
-  private async activate(g: GrantRecord, actorSlackId: string, how: 'approved' | 'auto_approved', edits?: Edits): Promise<Result> {
+  private async activate(g: GrantRecord, actorSlackId: string, edits?: Edits): Promise<Result> {
     const expiresAt = new Date(this.now().getTime() + (edits?.durationSec ?? g.durationSec) * 1000).toISOString();
-    const limits = edits ? { budgetTokens: edits.budgetTokens, durationSec: edits.durationSec } : {};
-    const active = await this.d.store.transitionGrant(g.id, 'pending', { ...limits, status: 'active', expiresAt });
-    if (!active) {
-      const cur = await this.d.store.getGrant(g.id);
-      return fail(`This request was already ${cur?.status === 'active' ? 'approved' : cur?.status ?? 'removed'}.`);
-    }
+    const active = await this.d.store.transitionGrant(g.id, 'pending', { ...edits, status: 'active', expiresAt });
+    if (!active) return fail(decided((await this.d.store.getGrant(g.id))?.status));
 
     await this.d.store.audit({
       actorSlackId,
-      action: how,
+      action: 'approved',
       grantId: g.id,
       detail: { budgetTokens: active.budgetTokens, durationSec: active.durationSec, edited: Boolean(edits) },
     });
 
     if (active.renewsGrantId) await this.retire(active.renewsGrantId, actorSlackId, active.id);
 
-    const dm = ui.loanApproved(active, { edited: Boolean(edits), auto: how === 'auto_approved' });
-    await this.safely(() => this.d.slack.postDM(active.requesterSlackId, dm.blocks, dm.text));
-    await this.updateOwnerMessage(active, ui.approvalResolved(active, how, Boolean(edits)));
+    await this.dm(active.requesterSlackId, ui.loanApproved(active));
+    await this.updateLenderMessage(active, ui.approvalResolved(active, 'approved'));
     return { ok: true, grant: active };
   }
 
-  /** The loan a renewal replaces ends without a separate "revoked" DM (the approval DM says so). */
+  /** The loan a renewal replaces ends without its own DM; the approval DM says so. */
   private async retire(oldId: string, actorSlackId: string, newId: string) {
-    const old = await this.d.store.getGrant(oldId);
-    if (!old || old.status !== 'active') return;
-    await this.d.store.transitionGrant(old.id, 'active', { status: 'revoked' });
-    await this.d.store.audit({ actorSlackId, action: 'renewed', grantId: old.id, detail: { replacedBy: newId } });
+    const retired = await this.d.store.transitionGrant(oldId, 'active', { status: 'revoked' });
+    if (retired) await this.d.store.audit({ actorSlackId, action: 'renewed', grantId: oldId, detail: { replacedBy: newId } });
   }
 
-  private async updateOwnerMessage(g: GrantRecord, msg: ui.Message) {
+  private async dm(slackId: string, msg: ui.Message) {
+    await this.safely(() => this.d.slack.postDM(slackId, msg.blocks, msg.text));
+  }
+
+  private async updateLenderMessage(g: GrantRecord, msg: ui.Message) {
     const ref = g.ownerMessage ?? (await this.d.store.getGrant(g.id))?.ownerMessage;
     if (ref) await this.safely(() => this.d.slack.update(ref, msg.blocks, msg.text));
   }
@@ -206,7 +241,7 @@ export class GrantService {
     try {
       await fn();
     } catch (err) {
-      this.d.logger?.warn('non-fatal Slack/notifier call failed', (err as Error).message);
+      this.d.logger?.warn('non-fatal Slack call failed', (err as Error).message);
     }
   }
 }

@@ -24,6 +24,8 @@ export class FakeSlackApi {
   base = '';
   /** User IDs users.info reports as bots. */
   bots = new Set<string>(['UBOTAPP']);
+  /** Extra users.info fields per user ID, e.g. `real_name` and `profile`. */
+  profiles: Record<string, Record<string, unknown>> = {};
 
   async start() {
     this.server = createServer((req, res) => {
@@ -54,7 +56,7 @@ export class FakeSlackApi {
       case 'users.info':
         return body.user === 'UGHOST'
           ? { ok: false, error: 'user_not_found' }
-          : { ok: true, user: { id: body.user, name: body.user.toLowerCase(), is_bot: this.bots.has(body.user), deleted: false } };
+          : { ok: true, user: { id: body.user, name: body.user.toLowerCase(), is_bot: this.bots.has(body.user), deleted: false, ...this.profiles[body.user] } };
       default:
         return { ok: true };
     }

@@ -27,4 +27,4 @@ const { app } = createSlackApp({
 
 if (socketMode) await app.start();
 else await app.start(env.PORT);
-app.logger.info(`tokenshare Slack app running (${socketMode ? 'Socket Mode' : `HTTP on :${env.PORT}`})`);
+app.logger.info(`Toka Slack app running (${socketMode ? 'Socket Mode' : `HTTP on :${env.PORT}`})`);
