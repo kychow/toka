@@ -109,7 +109,7 @@ export function createSlackApp(deps: SlackAppDeps): SlackApp {
     if (!g) return void (await ephemeral(respond, 'That request no longer exists.'));
     if (g.ownerSlackId !== body.user.id) return void (await ephemeral(respond, `Only <@${g.ownerSlackId}> can edit this request.`));
     if (g.status !== 'pending') return void (await ephemeral(respond, `This request was already ${g.status === 'active' ? 'approved' : g.status}.`));
-    await client.views.open({ trigger_id: body.trigger_id, view: ui.editModal(g) });
+    await client.views.open({ trigger_id: body.trigger_id, view: ui.editModal(g, deps.config.limits.maxDurationSec) });
   });
 
   app.view(ui.EDIT_MODAL, async ({ ack, view, body }) => {
@@ -137,22 +137,23 @@ export function createSlackApp(deps: SlackAppDeps): SlackApp {
     if (!r.ok) await slack.postDM(body.user.id, [], `Couldn't approve: ${r.error}`);
   });
 
-  const loanButtons = {
-    [ui.ACTION.end]: { run: (id: string, user: string) => grants.revoke(id, user), done: (g: GrantRecord) => `Loan ended. <@${g.requesterSlackId}> has been told.` },
-    [ui.ACTION.giveBack]: { run: (id: string, user: string) => grants.revoke(id, user), done: (g: GrantRecord) => `Gave the loan back. <@${g.ownerSlackId}> has been told.` },
-    [ui.ACTION.extend]: {
-      run: (id: string, user: string) => grants.extend(id, user),
-      done: (g: GrantRecord) => `Extended. <@${g.requesterSlackId}> has the new end date in their DMs.`,
-    },
-    [ui.ACTION.askExtend]: { run: (id: string, user: string) => grants.extend(id, user), done: (g: GrantRecord) => ui.askedToExtend(g) },
-  };
+  const endedNotice = (g: GrantRecord, user: string) =>
+    g.ownerSlackId === user ? `Loan ended. <@${g.requesterSlackId}> has been told.` : `Gave the loan back. <@${g.ownerSlackId}> has been told.`;
+  const extendedNotice = (g: GrantRecord) =>
+    g.status === 'active' ? `Extended. <@${g.requesterSlackId}> has the new end date in their DMs.` : ui.askedToExtend(g);
+  const loanButtons = [
+    { actionId: ui.ACTION.end, run: grants.revoke, notice: endedNotice },
+    { actionId: ui.ACTION.giveBack, run: grants.revoke, notice: endedNotice },
+    { actionId: ui.ACTION.extend, run: grants.extend, notice: extendedNotice },
+    { actionId: ui.ACTION.askExtend, run: grants.extend, notice: extendedNotice },
+  ];
 
-  for (const [actionId, handler] of Object.entries(loanButtons)) {
+  for (const { actionId, run, notice: describe } of loanButtons) {
     app.action<BlockAction<ButtonAction>>(actionId, async ({ ack, body, action, respond, client }) => {
       await ack();
       const user = body.user.id;
-      const r = await handler.run(action.value ?? '', user);
-      const notice = r.ok ? handler.done(r.grant) : r.error;
+      const r = await run.call(grants, action.value ?? '', user);
+      const notice = r.ok ? describe(r.grant, user) : r.error;
       const status = await grants.status(user);
       if (body.container?.type === 'view' || body.view?.type === 'home') {
         await client.views.publish({ user_id: user, view: ui.homeView(status, notice) });
