@@ -187,6 +187,13 @@ describe('end, give back and extend', () => {
     expect(await store.getGrant('g2')).toBeNull();
   });
 
+  it('Approve on a requested extension also points to Edit when short', async () => {
+    const { svc, store } = await active({ ownerLimit: 60_000 });
+    await svc.extend('g1', REQ);
+    await spend(store, OWNER, 20_000);
+    expect(await svc.approve('g2', OWNER)).toEqual({ ok: false, error: 'You only have 40k left this month. Use Edit to lend less.' });
+  });
+
   it('cannot extend an expired loan', async () => {
     const { svc, advance } = await active();
     advance(4 * 86400_000);
@@ -201,7 +208,7 @@ describe('status', () => {
     await spend(store, OWNER, 12_000, { requester: REQ, grantId: 'g1' });
     await spend(store, OWNER, 99_000, { at: new Date('2026-11-30T23:00:00Z') });
     const s = await svc.status(OWNER);
-    expect(s).toMatchObject({ joined: true, limit: 1_200_000, used: 652_000, lentOut: 38_000, left: 510_000, resets: new Date('2027-01-01T00:00:00Z') });
+    expect(s).toMatchObject({ joined: true, limit: 1_200_000, used: 640_000, lentOut: 50_000, left: 510_000, resets: new Date('2027-01-01T00:00:00Z') });
     expect(s.lent.map((r) => [r.grant.id, r.left])).toEqual([['g1', 38_000]]);
     expect(s.borrowed).toEqual([]);
     const b = await svc.status(REQ);
@@ -209,10 +216,81 @@ describe('status', () => {
     expect((await svc.status('UNEW')).joined).toBe(false);
   });
 
-  async function active() {
-    const s = await setup();
+  it("reproduces user-flow.md's example", async () => {
+    const { svc, store } = await active({ ownerLimit: 2_000_000 });
+    await spend(store, OWNER, 640_000);
+    await spend(store, OWNER, 12_000, { requester: REQ, grantId: 'g1' });
+    expect(await svc.status(OWNER)).toMatchObject({ limit: 2_000_000, used: 640_000, lentOut: 50_000, left: 1_310_000 });
+  });
+
+  it('always has Limit - Used - Lent out equal to ownLeft', async () => {
+    const { svc, store } = await active({ ownerLimit: 2_000_000 });
+    await joinPeople(store, ['UOTHER'], { withKey: false });
+    await svc.requestBorrow('UOTHER', { ...borrow, budgetTokens: 30_000 });
+    await svc.approve('g2', OWNER);
+    await svc.requestBorrow('UOTHER', { ...borrow, budgetTokens: 20_000 });
+    await svc.approve('g3', OWNER);
+    const steps: [number, string | undefined][] = [
+      [100_000, undefined],
+      [12_000, 'g1'],
+      [30_000, 'g2'],
+      [5_000, 'g3'],
+      [38_000, 'g1'],
+      [7_000, undefined],
+    ];
+    for (const [counted, grantId] of steps) {
+      await spend(store, OWNER, counted, grantId ? { grantId, requester: REQ } : {});
+      const s = await svc.status(OWNER);
+      expect(s.limit - s.used - s.lentOut).toBe(s.left);
+    }
+    expect(await svc.status(OWNER)).toMatchObject({ used: 187_000, lentOut: 20_000, left: 1_793_000 });
+  });
+
+  async function active(opts: { ownerLimit?: number } = {}) {
+    const s = await setup(opts);
     await s.svc.requestBorrow(REQ, borrow);
     await s.svc.approve('g1', OWNER);
     return s;
   }
+});
+
+describe('one lender at a time', () => {
+  async function active() {
+    const s = await setup({ ownerLimit: 1_000_000 });
+    await s.svc.requestBorrow(REQ, borrow);
+    await s.svc.approve('g1', OWNER);
+    return s;
+  }
+
+  it('a double-clicked Extend makes one new loan', async () => {
+    const { svc, store } = await active();
+    const results = await Promise.all([svc.extend('g1', OWNER), svc.extend('g1', OWNER)]);
+    expect(results.map((r) => r.ok).sort()).toEqual([false, true]);
+    expect((await store.listActiveGrants(REQ)).map((g) => g.id)).toEqual(['g2']);
+  });
+
+  it('a double-clicked Ask to extend sends one request', async () => {
+    const { svc, store, slack } = await active();
+    const results = await Promise.all([svc.extend('g1', REQ), svc.extend('g1', REQ)]);
+    expect(results.map((r) => r.ok).sort()).toEqual([false, true]);
+    expect((await store.listGrantsFor(REQ)).filter((g) => g.status === 'pending')).toHaveLength(1);
+    expect(slack.dmsTo(OWNER)).toHaveLength(2);
+  });
+
+  it('two requests approved at once cannot both exceed what the lender has left', async () => {
+    const { svc, store } = await setup({ ownerLimit: 100_000 });
+    await joinPeople(store, ['UOTHER'], { withKey: false });
+    await svc.requestBorrow(REQ, { ...borrow, budgetTokens: 60_000 });
+    await svc.requestBorrow('UOTHER', { ...borrow, budgetTokens: 60_000 });
+    const [a, b] = await Promise.all([svc.approve('g1', OWNER), svc.approve('g2', OWNER)]);
+    expect(a.ok).toBe(true);
+    expect(b).toEqual({ ok: false, error: 'You only have 40k left this month. Use Edit to lend less.' });
+  });
+
+  it('a failed approval does not block the next one', async () => {
+    const { svc } = await setup();
+    await svc.requestBorrow(REQ, borrow);
+    expect(await svc.approve('g1', REQ)).toMatchObject({ ok: false });
+    expect(await svc.approve('g1', OWNER)).toMatchObject({ ok: true });
+  });
 });

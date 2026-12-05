@@ -55,7 +55,7 @@ export function parseTokens(s: string): number | null {
   if (!m) return null;
   const mult = { '': 1, k: 1_000, m: 1_000_000 }[m[2]!.toLowerCase() as '' | 'k' | 'm'];
   const n = Math.round(Number(m[1]) * mult);
-  return Number.isSafeInteger(n) && n > 0 ? n : null;
+  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 /** `12h`, `3d`, `1w` → seconds. */

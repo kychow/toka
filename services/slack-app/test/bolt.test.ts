@@ -233,6 +233,7 @@ describe('approval DM buttons', () => {
     const open = api.calls('views.open')[0]?.body;
     expect(open?.trigger_id).toBe('1700000001.333.ccc');
     expect(open?.view).toMatchObject({ type: 'modal', callback_id: 'loan_edit_modal', private_metadata: JSON.stringify({ grantId: 'g1' }) });
+    expect(JSON.stringify(open?.view)).toContain('At most 30 days.');
 
     await ctx.send(fixture('view_submission_edit', { GRANT_ID: 'g1', TOKENS: 'lots' }));
     expect(ctx.acks.at(-1)).toEqual({ response_action: 'errors', errors: { tokens: 'Use a number like 50k, 2m or 50000.' } });
@@ -263,8 +264,8 @@ describe('/toka status and App Home', () => {
     expect(body.response_type).toBe('ephemeral');
     const s = JSON.stringify(body.blocks);
     expect(s).toContain('Limit     1,200,000');
-    expect(s).toContain('Used        652,000');
-    expect(s).toContain('Lent out     38,000');
+    expect(s).toContain('Used        640,000');
+    expect(s).toContain('Lent out     50,000');
     expect(s).toContain('Left        510,000    Resets Jan 1');
     expect(s).toContain('You lent');
     expect(s).toContain('<@UREQ>  50k, 38k left, until <!date^1796655600^{date_short_pretty}|Mon Dec 7>');
@@ -319,6 +320,14 @@ describe('/toka status and App Home', () => {
     expect((await ctx.store.getGrant('g1'))?.status).toBe('revoked');
     expect(dmsTo('UOWNER').at(-1)?.body.text).toBe("<@UREQ> gave back your loan of 50k tokens. Anything they didn't use is yours again.");
     expect(JSON.stringify(api.calls('views.publish').at(-1)?.body.view)).toContain('Gave the loan back.');
+  });
+
+  it("the notice matches what happened when a borrower sends the lender's button ids", async () => {
+    await borrowAndApprove();
+    await ctx.send(homeClick('loan_extend'));
+    expect(JSON.stringify(api.calls('views.publish').at(-1)?.body.view)).toContain('Asked <@UOWNER> to extend your loan.');
+    await ctx.send(homeClick('loan_end'));
+    expect(JSON.stringify(api.calls('views.publish').at(-1)?.body.view)).toContain('Gave the loan back. <@UOWNER> has been told.');
   });
 
   it('Extend replaces the loan with a fresh one starting now', async () => {

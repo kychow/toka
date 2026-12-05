@@ -23,7 +23,7 @@
   },
   "oauth_config": {
     "scopes": {
-      "bot": ["commands", "chat:write", "im:write", "users:read", "dnd:read"]
+      "bot": ["commands", "chat:write", "im:write", "users:read"]
     }
   },
   "settings": {

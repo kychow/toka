@@ -41,6 +41,7 @@ const decided = (status: string | undefined) => `This request was already ${stat
 export class GrantService {
   private readonly now: () => Date;
   private readonly newId: () => string;
+  private readonly lenderQueues = new Map<string, Promise<void>>();
 
   constructor(private readonly d: GrantsDeps) {
     this.now = d.now ?? (() => new Date());
@@ -64,6 +65,37 @@ export class GrantService {
    * Borrower: send the lender an approval request for that renewal.
    */
   async extend(grantId: string, actorSlackId: string): Promise<Result> {
+    const found = await this.d.store.getGrant(grantId);
+    if (!found) return fail('That loan no longer exists.');
+    return this.forLender(found.ownerSlackId, () => this.extendNow(grantId, actorSlackId));
+  }
+
+  /** Lender clicks Approve, or submits the Edit modal. */
+  async approve(grantId: string, actorSlackId: string, edits?: Edits): Promise<Result> {
+    const found = await this.d.store.getGrant(grantId);
+    if (!found) return fail('That request no longer exists.');
+    return this.forLender(found.ownerSlackId, () => this.approveNow(grantId, actorSlackId, true, edits));
+  }
+
+  /**
+   * Runs one lender's approvals and extensions one at a time, so two clicks
+   * can't both pass the capacity check. Single-process only.
+   */
+  private forLender<T>(lenderSlackId: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.lenderQueues.get(lenderSlackId) ?? Promise.resolve();
+    const run = previous.then(fn);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.lenderQueues.set(lenderSlackId, settled);
+    void settled.then(() => {
+      if (this.lenderQueues.get(lenderSlackId) === settled) this.lenderQueues.delete(lenderSlackId);
+    });
+    return run;
+  }
+
+  private async extendNow(grantId: string, actorSlackId: string): Promise<Result> {
     const old = await this.d.store.getGrant(grantId);
     if (!old) return fail('That loan no longer exists.');
     const isLender = old.ownerSlackId === actorSlackId;
@@ -72,7 +104,7 @@ export class GrantService {
     const open = (await this.d.store.listGrantsFor(old.requesterSlackId)).find((g) => g.renewsGrantId === old.id && g.status === 'pending');
     if (open) {
       if (!isLender) return fail(`An extension is already waiting for <@${old.ownerSlackId}>.`);
-      return this.approve(open.id, actorSlackId);
+      return this.approveNow(open.id, actorSlackId, false);
     }
     if (isLender) {
       const short = await this.capacityError(old, old.budgetTokens, false);
@@ -87,11 +119,10 @@ export class GrantService {
       renewsGrantId: old.id,
     });
     await this.d.store.audit({ actorSlackId, action: 'renewal_requested', grantId: renewal.id, detail: { renews: old.id } });
-    return isLender ? this.approve(renewal.id, actorSlackId) : this.askLender(renewal);
+    return isLender ? this.approveNow(renewal.id, actorSlackId, false) : this.askLender(renewal);
   }
 
-  /** Lender clicks Approve, or submits the Edit modal. */
-  async approve(grantId: string, actorSlackId: string, edits?: Edits): Promise<Result> {
+  private async approveNow(grantId: string, actorSlackId: string, canEdit: boolean, edits?: Edits): Promise<Result> {
     const g = await this.d.store.getGrant(grantId);
     if (!g) return fail('That request no longer exists.');
     if (g.ownerSlackId !== actorSlackId) return fail(`Only <@${g.ownerSlackId}> can approve this request.`);
@@ -100,7 +131,7 @@ export class GrantService {
       const over = checkLimits(edits.budgetTokens, edits.durationSec, this.d.config.limits);
       if (over) return fail(over);
     }
-    const short = await this.capacityError(g, edits?.budgetTokens ?? g.budgetTokens, !g.renewsGrantId);
+    const short = await this.capacityError(g, edits?.budgetTokens ?? g.budgetTokens, canEdit);
     if (short) return fail(short);
     return this.activate(g, actorSlackId, edits);
   }
@@ -162,7 +193,11 @@ export class GrantService {
     return this.d.store.getGrant(grantId);
   }
 
-  /** The numbers and loans `/toka status` and the Home tab show. */
+  /**
+   * The numbers and loans `/toka status` and the Home tab show. Lent out is the
+   * full size of each loan still reserving tokens and Used is the person's own
+   * use, so Limit - Used - Lent out equals `ownLeft` unless they are overdrawn.
+   */
   async status(slackId: string): Promise<ui.Status> {
     const now = this.now();
     const person = await this.d.store.getPerson(slackId);
@@ -170,11 +205,15 @@ export class GrantService {
     const rows = async (gs: GrantRecord[]) => Promise.all(gs.map(async (grant) => ({ grant, left: await loanLeft(this.d.store, grant) })));
     const lent = await rows(live.filter((g) => g.ownerSlackId === slackId));
     const borrowed = await rows(live.filter((g) => g.requesterSlackId === slackId));
+    const reserving = lent.filter((r) => r.left > 0);
+    const spentAsPayer = await this.d.store.sumCountedByPayer(slackId, monthStart(now), nextMonthStart(now));
+    let spentOnReservingLoans = 0;
+    for (const r of reserving) spentOnReservingLoans += await this.d.store.sumCountedByGrant(r.grant.id);
     return {
       joined: Boolean(person),
       limit: person?.monthlyLimit ?? 0,
-      used: await this.d.store.sumCountedByPayer(slackId, monthStart(now), nextMonthStart(now)),
-      lentOut: lent.reduce((sum, r) => sum + r.left, 0),
+      used: spentAsPayer - spentOnReservingLoans,
+      lentOut: reserving.reduce((sum, r) => sum + r.grant.budgetTokens, 0),
       left: await ownLeft(this.d.store, slackId, now),
       resets: nextMonthStart(now),
       lent,
