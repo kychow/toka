@@ -4,6 +4,7 @@ export const JOIN_CODE_TTL_MS = 15 * 60_000;
 
 const SECRET_RE = /^[0-9a-fA-F]{64}$/;
 const FORMAT = 'v1';
+const AUTH_TAG_BYTES = 16;
 
 /** A person's Toka key: `toka_` + 32 random bytes as hex. */
 export const newTokaKey = () => `toka_${randomBytes(32).toString('hex')}`;
@@ -30,7 +31,9 @@ export function encryptSecret(plain: string, secretHex: string): string {
 export function decryptSecret(enc: string, secretHex: string): string {
   const [format, iv, tag, ciphertext, ...rest] = enc.split('.');
   if (format !== FORMAT || !iv || !tag || ciphertext === undefined || rest.length) throw new Error('not an encrypted secret');
-  const decipher = createDecipheriv('aes-256-gcm', keyFrom(secretHex), Buffer.from(iv, 'base64url'));
-  decipher.setAuthTag(Buffer.from(tag, 'base64url'));
+  const authTag = Buffer.from(tag, 'base64url');
+  if (authTag.length !== AUTH_TAG_BYTES) throw new Error('not an encrypted secret');
+  const decipher = createDecipheriv('aes-256-gcm', keyFrom(secretHex), Buffer.from(iv, 'base64url'), { authTagLength: AUTH_TAG_BYTES });
+  decipher.setAuthTag(authTag);
   return Buffer.concat([decipher.update(Buffer.from(ciphertext, 'base64url')), decipher.final()]).toString('utf8');
 }
