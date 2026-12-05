@@ -13,6 +13,8 @@ export type AdminDeps = {
   store: Store;
   slackApp: Pick<SlackApp, 'grants' | 'joinUrl'>;
   token: string;
+  /** Gets the action and Slack or loan IDs only. */
+  log?: (msg: string) => void;
 };
 
 type Reply = { status: number; body: unknown };
@@ -22,6 +24,8 @@ const DEFAULT_USAGE_ROWS = 50;
 const MAX_USAGE_ROWS = 500;
 const LOAN_ACTION = /^\/admin\/loans\/([^/]+)\/(approve|deny|end)$/;
 const STATUS_PATH = /^\/admin\/status\/([^/]+)$/;
+const SLACK_ID = /^[UW][A-Z0-9]{2,20}$/;
+const BAD_SLACK_ID = (field: string) => `${field} must be a Slack member ID like U012ABCDEF.`;
 
 const ok = (body: unknown, status = 200): Reply => ({ status, body });
 const err = (status: number, error: string): Reply => ({ status, body: { error } });
@@ -56,6 +60,11 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown> |
   }
 }
 
+const slackId = (v: unknown) => {
+  const t = typeof v === 'string' ? v.trim() : '';
+  return SLACK_ID.test(t) ? t : null;
+};
+
 const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : typeof v === 'number' ? String(v) : null);
 
 export const loanJson = (g: GrantRecord) => ({
@@ -84,10 +93,12 @@ const usageJson = (u: UsageRow) => ({
 
 export function createAdminRoutes(deps: AdminDeps) {
   const { store, slackApp, token } = deps;
+  const log = deps.log ?? (() => {});
   const { grants } = slackApp;
 
-  async function status(slackId: string): Promise<Reply> {
-    const s = await grants.status(slackId);
+  async function status(id: string): Promise<Reply> {
+    log(`admin: status for ${id}`);
+    const s = await grants.status(id);
     const row = (other: 'lender' | 'borrower') => (r: { grant: GrantRecord; left: number }) => ({
       id: r.grant.id,
       [other]: other === 'lender' ? r.grant.ownerSlackId : r.grant.requesterSlackId,
@@ -97,7 +108,7 @@ export function createAdminRoutes(deps: AdminDeps) {
       status: r.grant.status,
     });
     return ok({
-      slackId,
+      slackId: id,
       joined: s.joined,
       limit: s.limit,
       used: s.used,
@@ -110,30 +121,41 @@ export function createAdminRoutes(deps: AdminDeps) {
   }
 
   async function usage(url: URL): Promise<Reply> {
-    const slackId = text(url.searchParams.get('slackId'));
-    if (!slackId) return err(400, 'Add ?slackId=U... to the URL.');
+    const raw = url.searchParams.get('slackId');
+    if (!raw) return err(400, 'Add ?slackId=U... to the URL.');
+    const id = slackId(raw);
+    if (!id) return err(400, BAD_SLACK_ID('slackId'));
     const limitRaw = url.searchParams.get('limit');
     const limit = limitRaw === null ? DEFAULT_USAGE_ROWS : Number(limitRaw);
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_USAGE_ROWS) return err(400, `limit must be a whole number from 1 to ${MAX_USAGE_ROWS}.`);
-    return ok({ slackId, usage: (await store.listUsage(slackId, limit)).map(usageJson) });
+    log(`admin: usage for ${id}`);
+    return ok({ slackId: id, usage: (await store.listUsage(id, limit)).map(usageJson) });
   }
 
   async function joinCode(body: Record<string, unknown>): Promise<Reply> {
-    const slackId = text(body.slackId);
-    if (!slackId) return err(400, 'Send {"slackId":"U..."}.');
-    return ok({ url: await slackApp.joinUrl(slackId) }, 201);
+    if (body.slackId === undefined) return err(400, 'Send {"slackId":"U..."}.');
+    const id = slackId(body.slackId);
+    if (!id) return err(400, BAD_SLACK_ID('slackId'));
+    if (body.rejoin !== true && (await store.getPerson(id))) {
+      return err(409, `${id} has already joined. Send {"slackId":"${id}","rejoin":true} for a link that changes their settings.`);
+    }
+    log(`admin: join link for ${id}`);
+    return ok({ url: await slackApp.joinUrl(id) }, 201);
   }
 
   async function borrow(body: Record<string, unknown>): Promise<Reply> {
-    const lender = text(body.lender);
-    const borrower = text(body.borrower);
     const tokensRaw = text(body.tokens);
-    if (!lender || !borrower || !tokensRaw) return err(400, 'Send {"lender":"U...","borrower":"U...","tokens":"50k","duration":"3d"} (duration is optional).');
+    if (body.lender === undefined || body.borrower === undefined || !tokensRaw) return err(400, 'Send {"lender":"U...","borrower":"U...","tokens":"50k","duration":"3d"} (duration is optional).');
+    const lender = slackId(body.lender);
+    if (!lender) return err(400, BAD_SLACK_ID('lender'));
+    const borrower = slackId(body.borrower);
+    if (!borrower) return err(400, BAD_SLACK_ID('borrower'));
     const budgetTokens = parseTokens(tokensRaw);
     if (!budgetTokens) return err(400, `\`${tokensRaw}\` isn't an amount. Use a number like \`50k\`, \`2m\` or \`50000\`.`);
     const durationRaw = text(body.duration);
     const durationSec = durationRaw === null ? DEFAULT_DURATION_SEC : parseDuration(durationRaw);
     if (!durationSec) return err(400, `\`${durationRaw}\` isn't a duration. Use hours, days or weeks, like \`12h\`, \`3d\` or \`1w\`.`);
+    log(`admin: borrow ${budgetTokens} tokens for ${borrower} from ${lender}`);
     const r = await grants.requestBorrow(borrower, { ownerSlackId: lender, budgetTokens, durationSec });
     return r.ok ? ok({ loan: loanJson(r.grant) }, 201) : err(400, r.error);
   }
@@ -142,6 +164,7 @@ export function createAdminRoutes(deps: AdminDeps) {
     const g = await store.getGrant(id);
     if (!g) return err(404, 'No loan with that id.');
     const lender = g.ownerSlackId;
+    log(`admin: ${action} ${id} as ${lender}`);
     const r = action === 'approve' ? await grants.approve(id, lender) : action === 'deny' ? await grants.deny(id, lender) : await grants.revoke(id, lender);
     return r.ok ? ok({ loan: loanJson(r.grant) }) : err(409, r.error);
   }
@@ -160,8 +183,8 @@ export function createAdminRoutes(deps: AdminDeps) {
     if (method === 'GET' && path === '/admin/usage') return usage(url);
     const statusMatch = STATUS_PATH.exec(path);
     if (method === 'GET' && statusMatch) {
-      const slackId = decode(statusMatch[1]!);
-      return slackId ? status(slackId) : err(400, 'Bad Slack ID.');
+      const id = slackId(decode(statusMatch[1]!));
+      return id ? status(id) : err(400, BAD_SLACK_ID('The Slack ID in the path'));
     }
     if (method !== 'POST') return err(404, `${method} ${path} is not an admin route.`);
 
