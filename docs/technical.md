@@ -34,7 +34,7 @@ The existing monorepo at github.com/kychow/toka already has the borrow and appro
 | `services/slack-app` | Change | Move `/borrow` and `/tokens` under `/toka`. Add `join`. Approval no longer creates a key. |
 | `services/proxy` | New | Setup page, `/v1/messages`, routing, usage |
 | `services/mock-llm` | New | Fake Anthropic server |
-| `packages/db` | Change | Migration `002` and the new store methods, in memory and Postgres |
+| `packages/db` | Change | Rewrite the schema for Toka, and add the new store methods, in memory and Postgres |
 | `packages/contracts` | Change | Drop what only the LiteLLM design needed (`KeyService`, key reveals) |
 
 ## Phase 1: joining
@@ -161,14 +161,17 @@ Claude Code's requirements are described in [what Claude Code expects from a pro
 
 ## Data
 
-Migration `002` adds the first three tables. Loans reuse the existing `ts.grants` table: `budget_tokens` is the amount, `expires_at` the end, and `revoked` means ended.
+There's no database yet, so there's nothing to migrate. Rewrite `packages/db/migrations/001_init.sql` as the Toka schema below, and don't add more migration files. The app still runs that file on startup to create the tables.
+
+Remove what only the LiteLLM design used: the `key_reveals`, `usage_events` and `sessions` tables, and the `models` and `litellm_key_id` columns. Loans stay in `ts.grants`: `budget_tokens` is the amount, `expires_at` the end, and `revoked` means ended.
 
 | Table | Columns |
 | --- | --- |
 | `ts.people` | `slack_id` (key), `toka_key_hash` (unique), `anthropic_key_enc` (nullable), `monthly_limit`, `joined_at`, `updated_at` |
 | `ts.join_codes` | `code_hash` (key), `slack_id`, `expires_at`, `used_at` |
 | `ts.usage` | `id`, `at`, `requester_slack_id`, `payer_slack_id`, `grant_id` (nullable), `model`, `input`, `output`, `cache_write`, `cache_read`, `counted` |
-| `ts.grants` | existing; `models` and `litellm_key_id` are no longer used |
+| `ts.grants` | the existing loan columns, minus `models` and `litellm_key_id` |
+| `ts.owner_settings`, `ts.audit_log` | as they are now |
 
 ## Fake server (`services/mock-llm`)
 
@@ -188,7 +191,7 @@ It implements `POST /v1/messages`, both streaming and normal, in Anthropic's for
 | Variable | Example | Purpose |
 | --- | --- | --- |
 | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | `xoxb-...`, `xapp-...` | Slack, Socket Mode |
-| `DATABASE_URL` | `postgres://...` | Leave empty for in-memory |
+| `DATABASE_URL` | `postgres://...` | Optional. Leave empty to store data with PGlite in `./data`, so there's no database to install. |
 | `UPSTREAM_URL` | `http://localhost:9000` | The fake server, or `https://api.anthropic.com` |
 | `PUBLIC_URL` | `http://toka-computer:8787` | Used in setup links and the Claude Code settings |
 | `PORT` | `8787` | Proxy and setup page |
