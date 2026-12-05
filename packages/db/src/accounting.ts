@@ -23,7 +23,7 @@ export async function isActiveLoan(store: Store, grant: GrantRecord, now: Date):
 }
 
 async function activeLoans(store: Store, slackId: string, role: 'ownerSlackId' | 'requesterSlackId', now: Date) {
-  const mine = (await store.listGrantsFor(slackId)).filter((g) => g[role] === slackId);
+  const mine = (await store.listActiveGrants(slackId)).filter((g) => g[role] === slackId);
   const active: GrantRecord[] = [];
   for (const g of mine) if (await isActiveLoan(store, g, now)) active.push(g);
   return active;

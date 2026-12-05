@@ -308,6 +308,21 @@ describe.each(stores)('%s', (_name, make) => {
       expect(await choosePayer(s, 'UREQ', NOW)).toEqual({ payerSlackId: 'UOWNER', grantId: 'g1' });
     });
 
+    it('lists every active grant and keeps accounting right past 100 newer grants', async () => {
+      const s = await make();
+      await s.upsertPerson(person('UOWNER', { monthlyLimit: 100_000 }));
+      await s.upsertPerson(borrowOnly('UREQ'));
+      await s.createGrant(active({ id: 'old', budgetTokens: 72_000, createdAt: '2026-11-01T00:00:00.000Z' }));
+      for (let i = 0; i < 105; i++) {
+        await s.createGrant(grant({ id: `p${i}`, createdAt: new Date(Date.UTC(2026, 11, 2, 0, i)).toISOString() }));
+      }
+      expect((await s.listGrantsFor('UOWNER')).map((g) => g.id)).not.toContain('old');
+      expect((await s.listActiveGrants('UOWNER')).map((g) => g.id)).toEqual(['old']);
+      expect((await s.listActiveGrants('UREQ')).map((g) => g.id)).toEqual(['old']);
+      expect(await ownLeft(s, 'UOWNER', NOW)).toBe(28_000);
+      expect(await choosePayer(s, 'UREQ', NOW)).toEqual({ payerSlackId: 'UOWNER', grantId: 'old' });
+    });
+
     it('choosePayer skips a lender who no longer has a key', async () => {
       const s = await make();
       await s.upsertPerson(borrowOnly('USOON'));
@@ -346,6 +361,9 @@ describe('crypto', () => {
     expect(() => decryptSecret(enc, 'b'.repeat(64))).toThrow();
     expect(() => decryptSecret(enc.slice(0, -2) + (enc.endsWith('A') ? 'BB' : 'AA'), SECRET)).toThrow();
     expect(() => encryptSecret('x', 'short')).toThrow('TOKA_SECRET');
+    const [format, iv, tag, ciphertext] = enc.split('.');
+    const shortTag = Buffer.from(tag!, 'base64url').subarray(0, 4).toString('base64url');
+    expect(() => decryptSecret([format, iv, shortTag, ciphertext].join('.'), SECRET)).toThrow('not an encrypted secret');
   });
 
   it('makes Toka keys and join codes', () => {
@@ -353,6 +371,15 @@ describe('crypto', () => {
     expect(newTokaKey()).not.toBe(newTokaKey());
     expect(newJoinCode()).toMatch(/^[A-Za-z0-9_-]{43,}$/);
     expect(sha256Hex('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  });
+});
+
+describe('migrate', () => {
+  it('refuses a database that has the old tokenshare schema', async () => {
+    const db = new PGlite();
+    await db.exec("CREATE SCHEMA ts; CREATE TABLE ts.migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO ts.migrations (name) VALUES ('001_init.sql');");
+    await expect(migrate(db)).rejects.toThrow('database has the old tokenshare schema; drop schema ts and restart');
+    await db.close();
   });
 });
 

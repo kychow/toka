@@ -76,6 +76,8 @@ export interface Store {
   setOwnerMessage(id: string, ref: { channel: string; ts: string }): Promise<void>;
   /** Grants where the user is owner or requester, newest first. */
   listGrantsFor(slackId: string): Promise<GrantRecord[]>;
+  /** Every active grant where the user is owner or requester, with no limit, newest first. */
+  listActiveGrants(slackId: string): Promise<GrantRecord[]>;
   getOwnerSettings(ownerSlackId: string): Promise<OwnerSettings>;
   putOwnerSettings(s: OwnerSettings): Promise<void>;
   audit(e: Omit<AuditEntry, 'at' | 'detail'> & { detail?: Record<string, unknown> }): Promise<void>;

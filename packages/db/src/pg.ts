@@ -27,6 +27,9 @@ export async function migrate(db: Queryable) {
   const run = (sql: string) => (db.exec ? db.exec(sql) : db.query(sql));
   await run('CREATE SCHEMA IF NOT EXISTS ts; CREATE TABLE IF NOT EXISTS ts.migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());');
   const done = new Set((await db.query('SELECT name FROM ts.migrations')).rows.map((r) => r.name as string));
+  if (done.has('001_init.sql') && !(await db.query("SELECT to_regclass('ts.people') AS t")).rows[0]?.t) {
+    throw new Error('database has the old tokenshare schema; drop schema ts and restart');
+  }
   for (const file of readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort()) {
     if (done.has(file)) continue;
     await run(readFileSync(join(MIGRATIONS_DIR, file), 'utf8'));
@@ -116,6 +119,14 @@ export class PgStore implements Store {
   async listGrantsFor(slackId: string) {
     const { rows } = await this.db.query(
       'SELECT * FROM ts.grants WHERE owner_slack_id = $1 OR requester_slack_id = $1 ORDER BY created_at DESC LIMIT 100',
+      [slackId],
+    );
+    return rows.map(rowToGrant);
+  }
+
+  async listActiveGrants(slackId: string) {
+    const { rows } = await this.db.query(
+      "SELECT * FROM ts.grants WHERE (owner_slack_id = $1 OR requester_slack_id = $1) AND status = 'active' ORDER BY created_at DESC",
       [slackId],
     );
     return rows.map(rowToGrant);

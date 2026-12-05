@@ -11,6 +11,8 @@ import {
   type UsageRow,
 } from './types.ts';
 
+const LIST_LIMIT = 100;
+
 const clone = <T>(v: T): T => structuredClone(v);
 
 const isLive = (c: JoinCode, now: Date) => !c.usedAt && new Date(c.expiresAt) > now;
@@ -50,6 +52,14 @@ export class MemoryStore implements Store {
   async listGrantsFor(slackId: string) {
     return [...this.grants.values()]
       .filter((g) => g.ownerSlackId === slackId || g.requesterSlackId === slackId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, LIST_LIMIT)
+      .map(clone);
+  }
+
+  async listActiveGrants(slackId: string) {
+    return [...this.grants.values()]
+      .filter((g) => g.status === 'active' && (g.ownerSlackId === slackId || g.requesterSlackId === slackId))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .map(clone);
   }
