@@ -66,6 +66,21 @@ function rowToPerson(r: any): Person {
   };
 }
 
+function rowToUsage(r: any): UsageRow {
+  return {
+    at: iso(r.at),
+    requesterSlackId: r.requester_slack_id,
+    payerSlackId: r.payer_slack_id,
+    ...(r.grant_id ? { grantId: r.grant_id } : {}),
+    model: r.model,
+    input: Number(r.input),
+    output: Number(r.output),
+    cacheWrite: Number(r.cache_write),
+    cacheRead: Number(r.cache_read),
+    counted: Number(r.counted),
+  };
+}
+
 function rowToJoinCode(r: any): JoinCode {
   return {
     codeHash: r.code_hash,
@@ -235,5 +250,13 @@ export class PgStore implements Store {
   async sumCountedByGrant(grantId: string) {
     const { rows } = await this.db.query('SELECT COALESCE(SUM(counted), 0) AS total FROM ts.usage WHERE grant_id = $1', [grantId]);
     return Number(rows[0].total);
+  }
+
+  async listUsage(slackId: string, limit: number) {
+    const { rows } = await this.db.query(
+      'SELECT * FROM ts.usage WHERE requester_slack_id = $1 OR payer_slack_id = $1 ORDER BY at DESC, id DESC LIMIT $2',
+      [slackId, limit],
+    );
+    return rows.map(rowToUsage);
   }
 }

@@ -1,0 +1,19 @@
+{
+  "name": "@tokenshare/toka",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "test": "vitest run --root ../.. services/toka"
+  },
+  "dependencies": {
+    "@slack/bolt": "^5.2.0",
+    "@tokenshare/db": "workspace:*",
+    "@tokenshare/proxy": "workspace:*",
+    "@tokenshare/slack-app": "workspace:*",
+    "zod": "^4.1.0"
+  }
+}

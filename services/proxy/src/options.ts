@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Store } from '@tokenshare/db';
 
 export type ProxyOptions = {
@@ -14,6 +15,8 @@ export type ProxyOptions = {
   onJoined?: (slackId: string, firstTime: boolean) => Promise<void>;
   /** The name shown in "Join Toka, <name>". */
   displayName?: (slackId: string) => Promise<string | undefined>;
+  /** Gets requests no proxy route matched, before the 404. Resolves true if it sent a reply. */
+  extraRoutes?: (req: IncomingMessage, res: ServerResponse, path: string) => Promise<boolean>;
   now?: () => Date;
   /** Never receives keys, prompts or replies. */
   log?: (msg: string) => void;

@@ -26,13 +26,3 @@ export const Grant = z.object({
   createdAt: isoDate,
 });
 export type Grant = z.infer<typeof Grant>;
-
-export const NotifyEvent = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('denied'), grantId: z.string().min(1) }),
-  z.object({ kind: z.literal('revoked'), grantId: z.string().min(1) }),
-]);
-export type NotifyEvent = z.infer<typeof NotifyEvent>;
-
-export interface Notifier {
-  send(e: NotifyEvent): Promise<void>;
-}
