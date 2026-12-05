@@ -190,7 +190,7 @@ export function homeView(s: Status, notice?: string): View {
   return { type: 'home', blocks: statusMessage(s, notice).blocks };
 }
 
-export function editModal(g: GrantRecord): View {
+export function editModal(g: GrantRecord, maxDurationSec = 30 * 86400): View {
   return {
     type: 'modal',
     callback_id: EDIT_MODAL,
@@ -211,7 +211,7 @@ export function editModal(g: GrantRecord): View {
         type: 'input',
         block_id: EDIT_FIELDS.duration,
         label: { type: 'plain_text', text: 'Duration' },
-        hint: { type: 'plain_text', text: 'From approval, e.g. 12h, 3d or 1w. At most 30 days.' },
+        hint: { type: 'plain_text', text: `From approval, e.g. 12h, 3d or 1w. At most ${formatDuration(maxDurationSec)}.` },
         element: { type: 'plain_text_input', action_id: 'value', initial_value: compactDuration(g.durationSec) },
       },
     ],

@@ -48,7 +48,7 @@ describe('parseBorrow', () => {
     }
   });
 
-  it.each(['<@U1> 51m', '<@U1> 50k 31d', '<@U1> 50k 5w'])('rejects %j as over the maximum', (text) => {
+  it.each(['<@U1> 51m', '<@U1> 50k 31d', '<@U1> 50k 5w', '<@U1> 99999999999999999999', '<@U1> 9999999999999m'])('rejects %j as over the maximum', (text) => {
     expect(parseBorrow(text, limits)).toEqual({ ok: false, error: 'Loans can be at most 50M tokens and 30 days.' });
   });
 });
