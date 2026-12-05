@@ -1,8 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { encryptSecret, newTokaKey, sha256Hex, type Person } from '@tokenshare/db';
+import { encryptSecret, newTokaKey, sha256Hex } from '@tokenshare/db';
 import { BodyTooLarge, readBody } from './http.ts';
 import { upstream, type ProxyContext } from './options.ts';
-import { expiredPage, tooLargePage, formatTokens, joinPage, keyPage, savedPage, type JoinFormState } from './pages.ts';
+import { expiredPage, failedPage, tooLargePage, formatTokens, joinPage, keyPage, savedPage, type JoinFormState } from './pages.ts';
 
 export const DEFAULT_MONTHLY_LIMIT = 2_000_000;
 const MAX_FORM_BYTES = 16 * 1024;
@@ -114,9 +114,11 @@ export async function handleJoinPost(ctx: ProxyContext, code: string, action: st
       ),
     );
 
-  const monthlyLimit = parseLimit(limitInput);
-  if (monthlyLimit === null) return rerender('The monthly token limit must be a whole number above 0, like 2,000,000.');
   if (removeKey && keyInput) return rerender('Either enter a new key or tick "Remove my key", not both.');
+  const willHaveKey = !removeKey && Boolean(keyInput || existing?.anthropicKeyEnc);
+  const typedLimit = parseLimit(limitInput);
+  if (typedLimit === null && willHaveKey) return rerender('The monthly token limit must be a whole number above 0, like 2,000,000.');
+  const monthlyLimit = typedLimit ?? existing?.monthlyLimit ?? DEFAULT_MONTHLY_LIMIT;
   if (keyInput) {
     const keyError = await checkAnthropicKey(ctx, keyInput);
     if (keyError) return rerender(keyError);
@@ -127,16 +129,21 @@ export async function handleJoinPost(ctx: ProxyContext, code: string, action: st
 
   const firstTime = !existing;
   const tokaKey = existing && !wantsNewTokaKey ? undefined : newTokaKey();
-  const anthropicKeyEnc = removeKey ? undefined : keyInput ? encryptSecret(keyInput, ctx.tokaSecret) : existing?.anthropicKeyEnc;
-  const person: Person = {
-    slackId: join.slackId,
-    tokaKeyHash: tokaKey ? sha256Hex(tokaKey) : existing!.tokaKeyHash,
-    anthropicKeyEnc,
-    monthlyLimit,
-    joinedAt: existing?.joinedAt ?? now.toISOString(),
-    updatedAt: now.toISOString(),
-  };
-  await ctx.store.upsertPerson(person);
+  let anthropicKeyEnc: string | undefined;
+  try {
+    anthropicKeyEnc = removeKey ? undefined : keyInput ? encryptSecret(keyInput, ctx.tokaSecret) : existing?.anthropicKeyEnc;
+    await ctx.store.upsertPerson({
+      slackId: join.slackId,
+      tokaKeyHash: tokaKey ? sha256Hex(tokaKey) : existing!.tokaKeyHash,
+      anthropicKeyEnc,
+      monthlyLimit,
+      joinedAt: existing?.joinedAt ?? now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+  } catch {
+    ctx.log(`join: failed to save ${join.slackId}`);
+    return sendPage(res, 500, failedPage(opts));
+  }
   ctx.log(`join: ${join.slackId} ${firstTime ? 'joined' : 'changed settings'}`);
 
   try {
