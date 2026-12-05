@@ -57,6 +57,16 @@ importers:
 
   services/mock-llm: {}
 
+  services/proxy:
+    dependencies:
+      '@tokenshare/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+    devDependencies:
+      '@tokenshare/mock-llm':
+        specifier: workspace:*
+        version: link:../mock-llm
+
   services/slack-app:
     dependencies:
       '@slack/bolt':

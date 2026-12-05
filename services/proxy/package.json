@@ -1,0 +1,16 @@
+{
+  "name": "@tokenshare/proxy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "test": "vitest run --root ../.. services/proxy"
+  },
+  "dependencies": {
+    "@tokenshare/db": "workspace:*"
+  },
+  "devDependencies": {
+    "@tokenshare/mock-llm": "workspace:*"
+  }
+}
