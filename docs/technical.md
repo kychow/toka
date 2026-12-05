@@ -186,6 +186,9 @@ It implements `POST /v1/messages`, both streaming and normal, in Anthropic's for
 - **Reply text:** "Paid by <x-api-key>", so tests can see who paid.
 - **Errors:** `error=<status>` returns that status with an Anthropic-style error body.
 
+Also give the fake server some admin commands that can get/set rate limits so we can properly simulate various scenarios we might hit
+in practice against actual Anthropic.
+
 ## Settings (`.env`)
 
 | Variable | Example | Purpose |
@@ -222,6 +225,11 @@ Test mode is on whenever `UPSTREAM_URL` isn't `https://api.anthropic.com`.
 - the "out of tokens" message appears in Claude Code once the loan is used up
 
 To switch to the real key: set `UPSTREAM_URL=https://api.anthropic.com`, clear the database, and have everyone join again.
+
+**By hand, manually cURLing the toka proxy**
+Also in a reasonable place to put docs (e.g. the PR description or issue description) provide us curl commands we can use to manually
+hit the toka proxy to test the routes, e.g. the "control-plane" routes (e.g. getting usage, lending a key, etc.), and the "data-plane"
+routes, e.g. POST /v1/messages
 
 ## Not building yet
 
