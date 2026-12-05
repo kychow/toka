@@ -12,13 +12,12 @@ export type Harness = {
   close(): Promise<void>;
 };
 
-export async function startProxy(upstreamUrl: string, overrides: Partial<ProxyOptions> = {}): Promise<Harness> {
-  const store = new MemoryStore();
+export async function startProxy(upstreamUrl: string, overrides: Partial<ProxyOptions> & { store?: MemoryStore } = {}): Promise<Harness> {
+  const store = overrides.store ?? new MemoryStore();
   const clock = { now: new Date('2026-12-05T12:00:00Z') };
   const joined: Harness['joined'] = [];
   const logs: string[] = [];
   const proxy = createProxy({
-    store,
     upstreamUrl,
     publicUrl: 'http://toka-computer:8787',
     tokaSecret: TEST_SECRET,
@@ -30,6 +29,7 @@ export async function startProxy(upstreamUrl: string, overrides: Partial<ProxyOp
       joined.push({ slackId, firstTime });
     },
     ...overrides,
+    store,
   });
   const { url } = await proxy.listen(0);
   return { url, store, clock, joined, logs, close: () => proxy.close() };

@@ -1,7 +1,6 @@
-import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { GrantRecord } from '@tokenshare/db';
-import { monthStart, nextMonthStart } from '@tokenshare/db';
+import { MemoryStore, monthStart, nextMonthStart, type GrantRecord, type Person } from '@tokenshare/db';
 import { startMockLlm, type MockLlm } from '@tokenshare/mock-llm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { SseUsageParser, outOfTokensMessage } from '../src/index.ts';
@@ -46,14 +45,14 @@ const streamedText = (sse: string) =>
 
 type Recorded = { headers: IncomingHttpHeaders; body: Buffer; url: string };
 
-async function inlineUpstream(reply: (res: import('node:http').ServerResponse) => void) {
+async function inlineUpstream(reply: (res: ServerResponse, req: IncomingMessage) => void) {
   const seen: Recorded[] = [];
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
       seen.push({ headers: req.headers, body: Buffer.concat(chunks), url: req.url ?? '' });
-      reply(res);
+      reply(res, req);
     });
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -129,6 +128,15 @@ describe('POST /v1/messages', () => {
       parser.end();
       expect(parser.usage()).toEqual({ input: 10, output: 7, cacheWrite: 0, cacheRead: 40, model: 'm-1' });
     }
+  });
+
+  it('does not dispatch a multi-line data event early when CRLF is split across chunks', () => {
+    const parser = new SseUsageParser();
+    const enc = new TextEncoder();
+    parser.push(enc.encode('event: message_start\r\ndata: {"type":"message_start",\r'));
+    parser.push(enc.encode('\ndata: "message":{"usage":{"input_tokens":5,"output_tokens":2}}}\r\n\r\n'));
+    parser.end();
+    expect(parser.usage()).toEqual({ input: 5, output: 2, cacheWrite: 0, cacheRead: 0 });
   });
 
   it('accepts the Toka key as x-api-key or Bearer', async () => {
@@ -255,6 +263,120 @@ describe('POST /v1/messages', () => {
       expect(got?.headers['x-claude-code-session-id']).toBeUndefined();
 
       await waitFor(async () => (await proxy.store.sumCountedByPayer('U_JACKY', monthStart(proxy.clock.now), nextMonthStart(proxy.clock.now))) === 10);
+    } finally {
+      await proxy.close();
+      await upstream.close();
+    }
+  });
+
+  it('re-runs choosePayer once if the payer key vanishes before it is read', async () => {
+    class VanishingKeyStore extends MemoryStore {
+      armed = new Set(['U_SEAN']);
+      override async getPerson(slackId: string): Promise<Person | null> {
+        const p = await super.getPerson(slackId);
+        if (p?.anthropicKeyEnc && this.armed.delete(slackId)) await super.upsertPerson({ ...p, anthropicKeyEnc: undefined });
+        return p;
+      }
+    }
+    const store = new VanishingKeyStore();
+    const proxy = await startProxy(mock.url, { store });
+    try {
+      const jacky = await addPerson(proxy, 'U_JACKY', {});
+      await addPerson(proxy, 'U_SEAN', { anthropicKey: 'mock-sean' });
+      await addPerson(proxy, 'U_ANN', { anthropicKey: 'mock-ann' });
+      const day = 86_400_000;
+      await store.createGrant({ ...loan(), id: 'G_SEAN', expiresAt: new Date(proxy.clock.now.getTime() + day).toISOString() });
+      await store.createGrant({ ...loan(), id: 'G_ANN', ownerSlackId: 'U_ANN', expiresAt: new Date(proxy.clock.now.getTime() + 2 * day).toISOString() });
+      store.armed = new Set(['U_SEAN']);
+
+      const res = await postMessages(proxy.url, jacky, ask('hi'));
+      expect(JSON.stringify(await res.json())).toContain('Paid by mock-ann');
+
+      store.armed = new Set(['U_ANN']);
+      const none = await postMessages(proxy.url, jacky, ask('hi'));
+      expect(none.status).toBe(402);
+      expect(none.headers.get('x-should-retry')).toBe('false');
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('closes the upstream request when the client disconnects', async () => {
+    let upstreamClosed!: () => void;
+    const closed = new Promise<void>((r) => (upstreamClosed = r));
+    const upstream = await inlineUpstream((res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('event: message_start\ndata: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":40,"output_tokens":1}}}\n\n');
+      res.on('close', () => upstreamClosed());
+    });
+    const proxy = await startProxy(upstream.url);
+    try {
+      const key = await addPerson(proxy, 'U_JACKY', { anthropicKey: 'mock-jacky' });
+      const res = await postMessages(proxy.url, key, ask('hi', { stream: true }));
+      const reader = res.body!.getReader();
+      await reader.read();
+      await reader.cancel();
+      await closed;
+      await waitFor(async () => (await proxy.store.sumCountedByPayer('U_JACKY', monthStart(proxy.clock.now), nextMonthStart(proxy.clock.now))) === 41);
+    } finally {
+      await proxy.close();
+      await upstream.close();
+    }
+  });
+
+  it('delivers every byte of a large stream to a slow reader and records usage', async () => {
+    const piece = 'x'.repeat(4096);
+    let expected = '';
+    const upstream = await inlineUpstream((res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const events = [
+        'event: message_start\ndata: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":10,"output_tokens":1}}}\n\n',
+        ...Array.from({ length: 2000 }, (_, i) => `event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"${i}${piece}"}}\n\n`),
+        'event: message_delta\ndata: {"type":"message_delta","usage":{"input_tokens":10,"output_tokens":2000}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ];
+      expected = events.join('');
+      let i = 0;
+      const pump = () => {
+        while (i < events.length) if (!res.write(events[i++])) return void res.once('drain', pump);
+        res.end();
+      };
+      pump();
+    });
+    const proxy = await startProxy(upstream.url);
+    try {
+      const key = await addPerson(proxy, 'U_JACKY', { anthropicKey: 'mock-jacky' });
+      const res = await postMessages(proxy.url, key, ask('hi', { stream: true }));
+      await new Promise((r) => setTimeout(r, 100));
+      const reader = res.body!.getReader();
+      const parts: Uint8Array[] = [];
+      for (let n = 0; ; n++) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        if (n % 50 === 0) await new Promise((r) => setTimeout(r, 5));
+      }
+      expect(Buffer.concat(parts).toString('utf8')).toBe(expected);
+      await waitFor(async () => (await proxy.store.sumCountedByPayer('U_JACKY', monthStart(proxy.clock.now), nextMonthStart(proxy.clock.now))) === 2010);
+    } finally {
+      await proxy.close();
+      await upstream.close();
+    }
+  });
+
+  it('fails the client body when upstream drops mid-stream, and records partial usage', async () => {
+    const upstream = await inlineUpstream((res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('event: message_start\ndata: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":70,"output_tokens":1}}}\n\n');
+      setTimeout(() => res.socket?.destroy(), 30);
+    });
+    const proxy = await startProxy(upstream.url);
+    try {
+      const key = await addPerson(proxy, 'U_JACKY', { anthropicKey: 'mock-jacky' });
+      const res = await postMessages(proxy.url, key, ask('hi', { stream: true }));
+      expect(res.status).toBe(200);
+      await expect(res.text()).rejects.toThrow();
+      await waitFor(async () => (await proxy.store.sumCountedByPayer('U_JACKY', monthStart(proxy.clock.now), nextMonthStart(proxy.clock.now))) === 71);
     } finally {
       await proxy.close();
       await upstream.close();

@@ -1,4 +1,4 @@
-import { decryptSecret, sha256Hex } from '@tokenshare/db';
+import { MemoryStore, decryptSecret, sha256Hex } from '@tokenshare/db';
 import { startMockLlm, type MockLlm } from '@tokenshare/mock-llm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseLimit } from '../src/index.ts';
@@ -187,9 +187,65 @@ describe('POST /join/<code>', () => {
   });
 
   it('shows the expired page if the code was used between check and save', async () => {
+    class RacingStore extends MemoryStore {
+      override async peekJoinCode(codeHash: string, now: Date) {
+        const found = await super.peekJoinCode(codeHash, now);
+        if (found) await super.useJoinCode(codeHash, now);
+        return found;
+      }
+    }
+    const racing = await startProxy(mock.url, { store: new RacingStore() });
+    try {
+      const code = await makeJoinCode(racing, 'U_JACKY');
+      const res = await postForm(`${racing.url}/join/${code}`, { anthropic_key: 'mock-jacky', monthly_limit: '1' });
+      expect(res.status).toBe(410);
+      expect(await res.text()).toContain(EXPIRED);
+      expect(await racing.store.getPerson('U_JACKY')).toBeNull();
+      expect(racing.joined).toEqual([]);
+    } finally {
+      await racing.close();
+    }
+  });
+
+  it('shows an HTML error page if saving fails after the code is burned', async () => {
+    class BrokenStore extends MemoryStore {
+      override async upsertPerson(): Promise<void> {
+        throw new Error('disk full');
+      }
+    }
+    const broken = await startProxy(mock.url, { store: new BrokenStore() });
+    try {
+      const code = await makeJoinCode(broken, 'U_JACKY');
+      const res = await postForm(`${broken.url}/join/${code}`, { anthropic_key: 'mock-jacky', monthly_limit: '1' });
+      expect(res.status).toBe(500);
+      expect(res.headers.get('content-type')).toContain('text/html');
+      expect(await res.text()).toContain('Something went wrong. Run <code>/toka join</code> in Slack for a new link.');
+      expect(broken.joined).toEqual([]);
+    } finally {
+      await broken.close();
+    }
+  });
+
+  it('does not need a limit when the person ends up with no Anthropic key', async () => {
+    const { tokaKey } = await joinFirstTime('U_BORROWER', { anthropic_key: '', monthly_limit: '' });
+    expect(tokaKey).toBeDefined();
+    expect((await h.store.getPerson('U_BORROWER'))?.monthlyLimit).toBe(2_000_000);
+
+    await joinFirstTime('U_JACKY', { anthropic_key: 'mock-jacky', monthly_limit: '10,000' });
     const code = await makeJoinCode(h, 'U_JACKY');
-    await h.store.useJoinCode(sha256Hex(code), h.clock.now);
-    expect(await (await postForm(`${h.url}/join/${code}`, { anthropic_key: '', monthly_limit: '1' })).text()).toContain(EXPIRED);
+    const res = await postForm(`${h.url}/join/${code}`, { anthropic_key: '', monthly_limit: 'oops', remove_key: '1' });
+    expect(await res.text()).toContain('Settings saved');
+    const person = await h.store.getPerson('U_JACKY');
+    expect(person?.anthropicKeyEnc).toBeUndefined();
+    expect(person?.monthlyLimit).toBe(10_000);
+  });
+
+  it('still needs a valid limit when a saved key stays', async () => {
+    await joinFirstTime('U_JACKY', { anthropic_key: 'mock-jacky', monthly_limit: '10,000' });
+    const code = await makeJoinCode(h, 'U_JACKY');
+    const res = await postForm(`${h.url}/join/${code}`, { anthropic_key: '', monthly_limit: '' });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain('must be a whole number above 0');
   });
 
   it('never logs keys', async () => {
