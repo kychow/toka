@@ -1,71 +1,87 @@
 /** Bolt wiring: parse Slack payloads, call GrantService, render the result. */
 import { App, type AppOptions, type BlockAction, type ButtonAction, type RespondFn } from '@slack/bolt';
-import type { Notifier } from '@tokenshare/contracts';
-import type { Store } from '@tokenshare/db';
+import { JOIN_CODE_TTL_MS, newJoinCode, sha256Hex, type GrantRecord, type Store } from '@tokenshare/db';
 import { createSlackDM, type SlackDM } from '@tokenshare/slack';
 import * as ui from './blocks.ts';
-import { GrantService, type GrantsConfig } from './grants.ts';
-import { createInterimNotifier } from './notifier.ts';
-import { checkLimits, parseBorrow, parseDuration, parseTokens, USAGE } from './parse.ts';
+import { GrantService, NOT_JOINED, type GrantsConfig } from './grants.ts';
+import { checkLimits, EXAMPLE, HELP, parseBorrow, parseDuration, parseSubcommand, parseTokens } from './parse.ts';
 
 export type SlackAppDeps = {
   bolt: AppOptions;
   store: Store;
   config: GrantsConfig;
-  notifier?: Notifier;
   slack?: SlackDM;
   now?: () => Date;
   newId?: () => string;
 };
 
-export function createSlackApp(deps: SlackAppDeps) {
+export type SlackApp = {
+  app: App;
+  /** Pass to the proxy: DMs the person once they finish the setup page. */
+  onJoined(slackId: string, firstTime: boolean): Promise<void>;
+  /** Pass to the proxy: the name to greet someone with on the setup page. */
+  displayName(slackId: string): Promise<string | undefined>;
+};
+
+export function createSlackApp(deps: SlackAppDeps): SlackApp {
   const app = new App(deps.bolt);
   const slack = deps.slack ?? createSlackDM(app.client);
+  const now = deps.now ?? (() => new Date());
   const grants = new GrantService({
     store: deps.store,
     slack,
-    notifier: deps.notifier ?? createInterimNotifier(deps.store, slack),
     config: deps.config,
     logger: app.logger,
-    ...(deps.now ? { now: deps.now } : {}),
+    now,
     ...(deps.newId ? { newId: deps.newId } : {}),
   });
-  const now = deps.now ?? (() => new Date());
   const ephemeral = (respond: RespondFn, text: string) => respond({ response_type: 'ephemeral', replace_original: false, text });
 
-  app.command('/borrow', async ({ command, ack, respond, client }) => {
-    await ack();
-    const parsed = parseBorrow(command.text, deps.config.limits);
-    if (!parsed.ok) return void (await ephemeral(respond, parsed.error));
+  async function join(slackId: string): Promise<string> {
+    const code = newJoinCode();
+    await deps.store.insertJoinCode({
+      codeHash: sha256Hex(code),
+      slackId,
+      expiresAt: new Date(now().getTime() + JOIN_CODE_TTL_MS).toISOString(),
+    });
+    return ui.joinLink(`${deps.config.publicUrl.replace(/\/+$/, '')}/join/${code}`, deps.config.testMode);
+  }
+
+  async function borrow(slackId: string, args: string, client: App['client']): Promise<string> {
+    if (!(await deps.store.getPerson(slackId))) return NOT_JOINED;
+    const parsed = parseBorrow(args, deps.config.limits);
+    if (!parsed.ok) return parsed.error;
     const { ownerSlackId } = parsed.value;
+    if (ownerSlackId !== slackId) {
+      const owner = (await client.users.info({ user: ownerSlackId }).catch(() => null))?.user;
+      if (!owner) return `I couldn't find <@${ownerSlackId}> in this workspace.\n${EXAMPLE}`;
+      if (owner.is_bot || owner.deleted) return `<@${ownerSlackId}> can't lend tokens. Pick a teammate.`;
+    }
+    const r = await grants.requestBorrow(slackId, parsed.value);
+    return r.ok ? ui.asked(r.grant) : r.error;
+  }
 
-    const info = await client.users.info({ user: ownerSlackId }).catch(() => null);
-    const owner = info?.user;
-    if (!owner) return void (await ephemeral(respond, `I couldn't find <@${ownerSlackId}> in this workspace.\n${USAGE}`));
-    if (owner.is_bot || owner.deleted) return void (await ephemeral(respond, `<@${ownerSlackId}> can't lend keys. Pick a person who owns one.`));
-
-    const r = await grants.requestBorrow(command.user_id, parsed.value);
-    if (!r.ok) return void (await ephemeral(respond, r.error));
-    await ephemeral(
-      respond,
-      r.autoApproved
-        ? `Approved automatically: <@${ownerSlackId}> is on vacation and your request is under their limit. Check your DMs from me for the details.`
-        : `Asked <@${ownerSlackId}> to approve. I'll DM you when they decide.`,
-    );
-  });
-
-  app.command('/tokens', async ({ command, ack, respond }) => {
+  app.command('/toka', async ({ command, ack, respond, client }) => {
     await ack();
-    const list = ui.grantList(await grants.listFor(command.user_id), command.user_id, now());
-    await respond({ response_type: 'ephemeral', ...list });
+    const sub = parseSubcommand(command.text);
+    switch (sub.name) {
+      case 'help':
+        return void (await ephemeral(respond, HELP));
+      case 'unknown':
+        return void (await ephemeral(respond, `I don't know \`/toka ${sub.word}\`.\n${HELP}`));
+      case 'join':
+        return void (await ephemeral(respond, await join(command.user_id)));
+      case 'borrow':
+        return void (await ephemeral(respond, await borrow(command.user_id, sub.args, client)));
+      case 'status':
+        return void (await respond({ response_type: 'ephemeral', ...ui.statusMessage(await grants.status(command.user_id)) }));
+    }
   });
 
   app.event('app_home_opened', async ({ event, client }) => {
     if (event.tab !== 'home') return;
-    await client.views.publish({ user_id: event.user, view: ui.homeView(await grants.listFor(event.user), event.user, now()) });
+    await client.views.publish({ user_id: event.user, view: ui.homeView(await grants.status(event.user)) });
   });
-
-  // --- owner decisions on the approval DM ---
 
   app.action<BlockAction<ButtonAction>>(ui.ACTION.approve, async ({ ack, body, action, respond }) => {
     await ack();
@@ -83,58 +99,72 @@ export function createSlackApp(deps: SlackAppDeps) {
     await ack();
     const g = await grants.get(action.value ?? '');
     if (!g) return void (await ephemeral(respond, 'That request no longer exists.'));
-    if (g.ownerSlackId !== body.user.id) return void (await ephemeral(respond, 'Only the key owner can edit this request.'));
+    if (g.ownerSlackId !== body.user.id) return void (await ephemeral(respond, `Only <@${g.ownerSlackId}> can edit this request.`));
     if (g.status !== 'pending') return void (await ephemeral(respond, `This request was already ${g.status === 'active' ? 'approved' : g.status}.`));
-    await client.views.open({
-      trigger_id: body.trigger_id,
-      view: ui.editModal(g, { grantId: g.id }),
-    });
+    await client.views.open({ trigger_id: body.trigger_id, view: ui.editModal(g, deps.config.limits.maxDurationSec) });
   });
 
   app.view(ui.EDIT_MODAL, async ({ ack, view, body }) => {
     const values = view.state.values;
     const tokensRaw = values[ui.EDIT_FIELDS.tokens]?.value?.value ?? '';
     const durationRaw = values[ui.EDIT_FIELDS.duration]?.value?.value ?? '';
+    const { grantId = '' } = JSON.parse(view.private_metadata || '{}') as { grantId?: string };
 
     const errors: Record<string, string> = {};
     const budgetTokens = parseTokens(tokensRaw);
     const durationSec = parseDuration(durationRaw);
-    if (!budgetTokens) errors[ui.EDIT_FIELDS.tokens] = 'Use a number like 500k or 2m.';
+    if (!budgetTokens) errors[ui.EDIT_FIELDS.tokens] = 'Use a number like 50k, 2m or 50000.';
     if (!durationSec) errors[ui.EDIT_FIELDS.duration] = 'Use hours, days or weeks, like 12h, 3d or 1w.';
     if (budgetTokens && durationSec) {
       const over = checkLimits(budgetTokens, durationSec, deps.config.limits);
-      if (over) errors[over.startsWith('Token') ? ui.EDIT_FIELDS.tokens : ui.EDIT_FIELDS.duration] = over;
+      if (over) errors[budgetTokens > deps.config.limits.maxTokens ? ui.EDIT_FIELDS.tokens : ui.EDIT_FIELDS.duration] = over;
     }
+    const g = budgetTokens && !Object.keys(errors).length ? await grants.get(grantId) : null;
+    const short = g && budgetTokens ? await grants.capacityError(g, budgetTokens, false) : null;
+    if (short) errors[ui.EDIT_FIELDS.tokens] = short;
     if (Object.keys(errors).length || !budgetTokens || !durationSec) return void (await ack({ response_action: 'errors', errors }));
     await ack();
 
-    const { grantId } = JSON.parse(view.private_metadata || '{}') as { grantId?: string };
-    const r = await grants.approve(grantId ?? '', body.user.id, { budgetTokens, durationSec });
+    const r = await grants.approve(grantId, body.user.id, { budgetTokens, durationSec });
     if (!r.ok) await slack.postDM(body.user.id, [], `Couldn't approve: ${r.error}`);
   });
 
-  // --- /tokens and App Home buttons ---
+  const endedNotice = (g: GrantRecord, user: string) =>
+    g.ownerSlackId === user ? `Loan ended. <@${g.requesterSlackId}> has been told.` : `Gave the loan back. <@${g.ownerSlackId}> has been told.`;
+  const extendedNotice = (g: GrantRecord) =>
+    g.status === 'active' ? `Extended. <@${g.requesterSlackId}> has the new end date in their DMs.` : ui.askedToExtend(g);
+  const loanButtons = [
+    { actionId: ui.ACTION.end, run: grants.revoke, notice: endedNotice },
+    { actionId: ui.ACTION.giveBack, run: grants.revoke, notice: endedNotice },
+    { actionId: ui.ACTION.extend, run: grants.extend, notice: extendedNotice },
+    { actionId: ui.ACTION.askExtend, run: grants.extend, notice: extendedNotice },
+  ];
 
-  for (const actionId of [ui.ACTION.revoke, ui.ACTION.extend] as const) {
+  for (const { actionId, run, notice: describe } of loanButtons) {
     app.action<BlockAction<ButtonAction>>(actionId, async ({ ack, body, action, respond, client }) => {
       await ack();
       const user = body.user.id;
-      const r = actionId === ui.ACTION.revoke ? await grants.revoke(action.value ?? '', user) : await grants.extend(action.value ?? '', user);
-      const notice = !r.ok
-        ? r.error
-        : actionId === ui.ACTION.revoke
-          ? 'Revoked. The key stops working on its next call.'
-          : r.grant.status === 'active'
-            ? `Extended. <@${r.grant.requesterSlackId}> has the details in their DMs.`
-            : `Asked <@${r.grant.ownerSlackId}> to extend. I'll DM you when they decide.`;
-      const list = await grants.listFor(user);
+      const r = await run.call(grants, action.value ?? '', user);
+      const notice = r.ok ? describe(r.grant, user) : r.error;
+      const status = await grants.status(user);
       if (body.container?.type === 'view' || body.view?.type === 'home') {
-        await client.views.publish({ user_id: user, view: ui.homeView(list, user, now(), notice) });
+        await client.views.publish({ user_id: user, view: ui.homeView(status, notice) });
       } else {
-        await respond({ response_type: 'ephemeral', replace_original: true, ...ui.grantList(list, user, now(), notice) });
+        await respond({ response_type: 'ephemeral', replace_original: true, ...ui.statusMessage(status, notice) });
       }
     });
   }
 
-  return { app, grants };
+  async function onJoined(slackId: string, firstTime: boolean) {
+    const text = firstTime ? ui.JOINED : ui.SETTINGS_UPDATED;
+    await slack.postDM(slackId, [{ type: 'section', text: { type: 'mrkdwn', text } }], text);
+  }
+
+  async function displayName(slackId: string): Promise<string | undefined> {
+    const user = (await app.client.users.info({ user: slackId }).catch(() => null))?.user;
+    const pick = (...names: (string | undefined)[]) => names.find((n) => n?.trim())?.trim();
+    return pick(user?.profile?.first_name, user?.real_name, user?.profile?.real_name, user?.profile?.display_name);
+  }
+
+  return { app, onJoined, displayName };
 }

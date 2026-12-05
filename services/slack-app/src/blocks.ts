@@ -1,65 +1,79 @@
 import type { GrantRecord } from '@tokenshare/db';
 import type { KnownBlock, View } from '@slack/types';
-import { formatDuration, formatTokens } from './parse.ts';
+import { formatDuration, formatNumber, formatTokens } from './parse.ts';
 
 export const ACTION = {
-  approve: 'grant_approve',
-  deny: 'grant_deny',
-  edit: 'grant_edit',
-  revoke: 'grant_revoke',
-  extend: 'grant_extend',
+  approve: 'loan_approve',
+  deny: 'loan_deny',
+  edit: 'loan_edit',
+  end: 'loan_end',
+  giveBack: 'loan_give_back',
+  extend: 'loan_extend',
+  askExtend: 'loan_ask_extend',
 } as const;
-export const EDIT_MODAL = 'grant_edit_modal';
+export const EDIT_MODAL = 'loan_edit_modal';
 export const EDIT_FIELDS = { tokens: 'tokens', duration: 'duration' } as const;
-
-const PROVIDER_NAME = { anthropic: 'Anthropic' } as const;
 
 export type Message = { blocks: KnownBlock[]; text: string };
 
 const md = (text: string): KnownBlock => ({ type: 'section', text: { type: 'mrkdwn', text } });
 const context = (text: string): KnownBlock => ({ type: 'context', elements: [{ type: 'mrkdwn', text }] });
+const header = (text: string): KnownBlock => ({ type: 'header', text: { type: 'plain_text', text } });
+const button = (action_id: string, text: string, value: string, style?: 'primary' | 'danger') => ({
+  type: 'button' as const,
+  action_id,
+  text: { type: 'plain_text' as const, text },
+  value,
+  ...(style ? { style } : {}),
+});
+const textOnly = (text: string): Message => ({ text, blocks: [md(text)] });
 
-/** Slack renders this in each reader's own timezone. */
-export function slackDate(isoDate: string): string {
-  const unix = Math.floor(new Date(isoDate).getTime() / 1000);
-  return `<!date^${unix}^{date_short_pretty} at {time}|${isoDate}>`;
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** `Mon Dec 7`, in UTC. */
+export function utcDay(d: Date): string {
+  return `${WEEKDAYS[d.getUTCDay()]} ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
 }
 
-function limitFields(g: Pick<GrantRecord, 'budgetTokens' | 'durationSec'>): KnownBlock {
-  return {
-    type: 'section',
-    fields: [
-      { type: 'mrkdwn', text: `*Budget*\n${formatTokens(g.budgetTokens)} tokens` },
-      { type: 'mrkdwn', text: `*Duration*\n${formatDuration(g.durationSec)}` },
-    ],
-  };
+/** `Mon Dec 7 at 3:00 PM UTC`. */
+export function utcDayTime(d: Date): string {
+  const h = d.getUTCHours();
+  const m = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${utcDay(d)} at ${h % 12 || 12}:${m} ${h < 12 ? 'AM' : 'PM'} UTC`;
 }
 
-const summary = (g: GrantRecord) => `${formatTokens(g.budgetTokens)} tokens of ${PROVIDER_NAME[g.provider]} for ${formatDuration(g.durationSec)}`;
+const unix = (iso: string) => Math.floor(new Date(iso).getTime() / 1000);
 
-export function approvalRequest(g: GrantRecord): Message {
-  const verb = g.renewsGrantId ? 'wants to renew their access to' : 'wants to borrow';
+/** Slack renders this in each reader's own timezone; clients that can't fall back to UTC text. */
+export const slackDateTime = (iso: string) => `<!date^${unix(iso)}^{date_short_pretty} at {time}|${utcDayTime(new Date(iso))}>`;
+export const slackDay = (iso: string) => `<!date^${unix(iso)}^{date_short_pretty}|${utcDay(new Date(iso))}>`;
+
+/** `Jan 1`. */
+export const resetDay = (d: Date) => `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+
+const loanSize = (g: Pick<GrantRecord, 'budgetTokens' | 'durationSec'>) => `${formatTokens(g.budgetTokens)} tokens for ${formatDuration(g.durationSec)}`;
+
+function requestLine(g: GrantRecord): string {
+  return g.renewsGrantId
+    ? `<@${g.requesterSlackId}> wants to extend their loan: ${loanSize(g)}.`
+    : `<@${g.requesterSlackId}> wants to borrow ${loanSize(g)}.`;
+}
+
+export function approvalRequest(g: GrantRecord, lenderLeft: number): Message {
+  const left = `You have ${formatTokens(lenderLeft)} tokens left this month.`;
   return {
-    text: `<@${g.requesterSlackId}> ${verb} your ${PROVIDER_NAME[g.provider]} key: ${summary(g)}`,
+    text: `${requestLine(g)} ${left}`,
     blocks: [
-      md(`*<@${g.requesterSlackId}>* ${verb} your *${PROVIDER_NAME[g.provider]}* key.`),
-      limitFields(g),
-      context(
-        `Usage, budget and expiry notifications go to <@${g.requesterSlackId}>, not you. ` +
-          'Lend org API keys only: sharing a personal subscription likely breaks provider terms.',
-      ),
+      md(`*${requestLine(g)}*\n${left}`),
       {
         type: 'actions',
         block_id: `approval:${g.id}`,
         elements: [
-          { type: 'button', action_id: ACTION.approve, style: 'primary', text: { type: 'plain_text', text: 'Approve' }, value: g.id },
-          { type: 'button', action_id: ACTION.edit, text: { type: 'plain_text', text: 'Edit limits' }, value: g.id },
+          button(ACTION.approve, 'Approve', g.id, 'primary'),
+          button(ACTION.edit, 'Edit', g.id),
           {
-            type: 'button',
-            action_id: ACTION.deny,
-            style: 'danger',
-            text: { type: 'plain_text', text: 'Deny' },
-            value: g.id,
+            ...button(ACTION.deny, 'Deny', g.id, 'danger'),
             confirm: {
               title: { type: 'plain_text', text: 'Deny this request?' },
               text: { type: 'mrkdwn', text: `<@${g.requesterSlackId}> will be told you declined.` },
@@ -74,128 +88,130 @@ export function approvalRequest(g: GrantRecord): Message {
   };
 }
 
-/** Replaces the owner's approval DM once it's decided, so the buttons can't be pressed again. */
-export function approvalResolved(g: GrantRecord, outcome: 'approved' | 'auto_approved' | 'denied', edited = false): Message {
+/** Replaces the lender's approval DM once it's decided, so the buttons can't be pressed again. */
+export function approvalResolved(g: GrantRecord, outcome: 'approved' | 'denied'): Message {
   const status =
     outcome === 'denied'
-      ? 'Denied.'
-      : `${outcome === 'auto_approved' ? 'Auto-approved (vacation mode)' : edited ? 'Approved with edited limits' : 'Approved'}. Key expires ${slackDate(g.expiresAt)}.`;
-  return {
-    text: `${outcome === 'denied' ? 'Denied' : 'Approved'}: <@${g.requesterSlackId}>, ${summary(g)}`,
-    blocks: [md(`*<@${g.requesterSlackId}>* asked to borrow your *${PROVIDER_NAME[g.provider]}* key.`), limitFields(g), context(status)],
-  };
+      ? `You declined <@${g.requesterSlackId}>'s request for ${formatTokens(g.budgetTokens)} tokens.`
+      : `You lent <@${g.requesterSlackId}> ${formatTokens(g.budgetTokens)} tokens until ${slackDateTime(g.expiresAt)}.`;
+  return { text: status, blocks: [md(requestLine(g)), context(status)] };
 }
 
-export function loanApproved(g: GrantRecord, opts: { edited: boolean; auto: boolean }): Message {
-  const how = opts.auto ? 'was auto-approved (they are on vacation)' : opts.edited ? 'was approved with edited limits' : 'was approved';
-  const what = g.renewsGrantId ? 'renewal' : 'request';
-  return {
-    text: `Your ${what} to borrow from <@${g.ownerSlackId}> ${how}.`,
-    blocks: [
-      md(`Your ${what} to borrow from *<@${g.ownerSlackId}>* ${how}.`),
-      limitFields(g),
-      context(`Expires ${slackDate(g.expiresAt)}.${g.renewsGrantId ? ' It replaces your previous loan.' : ''}`),
-    ],
-  };
+export const asked = (g: GrantRecord) =>
+  `Asked <@${g.ownerSlackId}> to lend you ${loanSize(g)}. I'll message you when they decide.`;
+
+export const askedToExtend = (g: GrantRecord) => `Asked <@${g.ownerSlackId}> to extend your loan. I'll message you when they decide.`;
+
+export const loanApproved = (g: GrantRecord) =>
+  textOnly(
+    `<@${g.ownerSlackId}> lent you ${formatTokens(g.budgetTokens)} tokens until ${slackDateTime(g.expiresAt)}. ` +
+      'Toka uses them once your own limit runs out. Nothing to set up.' +
+      (g.renewsGrantId ? ' This replaces your previous loan.' : ''),
+  );
+
+export const loanDenied = (g: GrantRecord) => textOnly(`<@${g.ownerSlackId}> declined your request for ${formatTokens(g.budgetTokens)} tokens.`);
+
+export const loanEndedByLender = (g: GrantRecord) => textOnly(`<@${g.ownerSlackId}> ended your loan of ${formatTokens(g.budgetTokens)} tokens.`);
+
+export const loanGivenBack = (g: GrantRecord) =>
+  textOnly(`<@${g.requesterSlackId}> gave back your loan of ${formatTokens(g.budgetTokens)} tokens. Anything they didn't use is yours again.`);
+
+export const notEnoughLeft = (left: number, canEdit: boolean) =>
+  `You only have ${formatTokens(left)} left this month.${canEdit ? ' Use Edit to lend less.' : ''}`;
+
+export const joinLink = (url: string, testMode: boolean) =>
+  `Here's your private setup link. It works once, for the next 15 minutes: ${url}` +
+  (testMode ? '\nTest mode: replies are fake and cost nothing. Use a made-up key like `mock-yourname`, not a real one.' : '');
+
+export const JOINED = "You've joined Toka. You can borrow tokens with `/toka borrow`.";
+export const SETTINGS_UPDATED = 'Your Toka settings were updated.';
+
+export type LoanRow = { grant: GrantRecord; left: number };
+
+export type Status = {
+  joined: boolean;
+  limit: number;
+  used: number;
+  lentOut: number;
+  left: number;
+  resets: Date;
+  lent: LoanRow[];
+  borrowed: LoanRow[];
+};
+
+function totals(s: Status): KnownBlock {
+  const rows: [string, number][] = [
+    ['Limit', s.limit],
+    ['Used', s.used],
+    ['Lent out', s.lentOut],
+    ['Left', s.left],
+  ];
+  const width = Math.max(...rows.map(([, n]) => formatNumber(n).length));
+  const lines = rows.map(([label, n]) => `${label.padEnd(10)}${formatNumber(n).padStart(width)}`);
+  lines[3] += `    Resets ${resetDay(s.resets)}`;
+  return md(`\`\`\`\n${lines.join('\n')}\n\`\`\``);
 }
 
-export function backupApproverNotice(g: GrantRecord): Message {
-  const text = `Auto-approved on <@${g.ownerSlackId}>'s behalf (vacation mode): <@${g.requesterSlackId}> borrowed ${summary(g)}. Expires ${slackDate(g.expiresAt)}.`;
-  return { text, blocks: [md(text), limitFields(g)] };
-}
+const MAX_PER_SECTION = 10;
 
-function statusLine(g: GrantRecord, now: Date): string {
-  if (g.status === 'active' && new Date(g.expiresAt) <= now) return 'Expired';
-  switch (g.status) {
-    case 'pending':
-      return 'Waiting for approval';
-    case 'active':
-      return `Active, expires ${slackDate(g.expiresAt)}`;
-    default:
-      return g.status[0]!.toUpperCase() + g.status.slice(1);
-  }
-}
-
-function grantRows(grants: GrantRecord[], viewerId: string, now: Date, role: 'owner' | 'requester'): KnownBlock[] {
+function loanRows(rows: LoanRow[], role: 'lender' | 'borrower'): KnownBlock[] {
   const blocks: KnownBlock[] = [];
-  for (const g of grants) {
-    const who = role === 'owner' ? `To <@${g.requesterSlackId}>` : `From <@${g.ownerSlackId}>`;
-    blocks.push(md(`*${who}* · ${PROVIDER_NAME[g.provider]} · ${formatTokens(g.budgetTokens)} tokens\n${statusLine(g, now)}`));
-    const live = g.status === 'active' && new Date(g.expiresAt) > now;
-    if (live) {
-      blocks.push({
-        type: 'actions',
-        block_id: `grant:${g.id}`,
-        elements: [
-          {
-            type: 'button',
-            action_id: ACTION.revoke,
-            style: 'danger',
-            text: { type: 'plain_text', text: role === 'owner' ? 'Revoke' : 'Give back' },
-            value: g.id,
-            confirm: {
-              title: { type: 'plain_text', text: 'Revoke this key?' },
-              text: { type: 'mrkdwn', text: 'It stops working on its next call.' },
-              confirm: { type: 'plain_text', text: 'Revoke' },
-              deny: { type: 'plain_text', text: 'Cancel' },
-              style: 'danger',
-            },
-          },
-          {
-            type: 'button',
-            action_id: ACTION.extend,
-            text: { type: 'plain_text', text: role === 'owner' ? 'Extend' : 'Ask to extend' },
-            value: g.id,
-          },
-        ],
-      });
-    }
+  for (const { grant: g, left } of rows.slice(0, MAX_PER_SECTION)) {
+    const who = role === 'lender' ? g.requesterSlackId : g.ownerSlackId;
+    blocks.push(md(`<@${who}>  ${formatTokens(g.budgetTokens)}, ${formatTokens(left)} left, until ${slackDay(g.expiresAt)}`));
+    blocks.push({
+      type: 'actions',
+      block_id: `loan:${g.id}`,
+      elements:
+        role === 'lender'
+          ? [button(ACTION.end, 'End loan', g.id, 'danger'), button(ACTION.extend, 'Extend', g.id)]
+          : [button(ACTION.giveBack, 'Give back', g.id, 'danger'), button(ACTION.askExtend, 'Ask to extend', g.id)],
+    });
   }
-  void viewerId;
   return blocks;
 }
 
-const MAX_PER_SECTION = 10; // keeps a message under Slack's 50-block cap
-
-export function grantList(grants: GrantRecord[], viewerId: string, now: Date, notice?: string): Message {
-  const visible = (g: GrantRecord) => g.status === 'pending' || g.status === 'active';
-  const lent = grants.filter((g) => g.ownerSlackId === viewerId && visible(g)).slice(0, MAX_PER_SECTION);
-  const borrowed = grants.filter((g) => g.requesterSlackId === viewerId && visible(g)).slice(0, MAX_PER_SECTION);
+export function statusMessage(s: Status, notice?: string): Message {
   const blocks: KnownBlock[] = [];
   if (notice) blocks.push(md(notice), { type: 'divider' });
-  blocks.push({ type: 'header', text: { type: 'plain_text', text: 'Keys you lent' } });
-  blocks.push(...(lent.length ? grantRows(lent, viewerId, now, 'owner') : [context('None right now.')]));
-  blocks.push({ type: 'header', text: { type: 'plain_text', text: 'Keys you borrowed' } });
-  blocks.push(...(borrowed.length ? grantRows(borrowed, viewerId, now, 'requester') : [context('None right now. Borrow one with `/borrow @owner anthropic 500k 3d`.')]));
-  return { blocks, text: `You lent ${lent.length} and borrowed ${borrowed.length} keys.` };
+  blocks.push(header('Your tokens this month'));
+  blocks.push(s.joined ? totals(s) : md("You haven't joined Toka yet. Run `/toka join` to set up."));
+  blocks.push(header('You lent'));
+  blocks.push(...(s.lent.length ? loanRows(s.lent, 'lender') : [context('Nothing right now.')]));
+  blocks.push(header('You borrowed'));
+  blocks.push(...(s.borrowed.length ? loanRows(s.borrowed, 'borrower') : [context('Nothing right now. Ask a teammate with `/toka borrow @name 50k`.')]));
+  const text = s.joined
+    ? `${formatNumber(s.left)} tokens left this month. You lent ${s.lent.length} and borrowed ${s.borrowed.length} loans.`
+    : "You haven't joined Toka yet.";
+  return { blocks, text: notice ? `${notice} ${text}` : text };
 }
 
-export function homeView(grants: GrantRecord[], viewerId: string, now: Date, notice?: string): View {
-  return { type: 'home', blocks: grantList(grants, viewerId, now, notice).blocks };
+export function homeView(s: Status, notice?: string): View {
+  return { type: 'home', blocks: statusMessage(s, notice).blocks };
 }
 
-export function editModal(g: GrantRecord, meta: { grantId: string; channel?: string; ts?: string }): View {
+export function editModal(g: GrantRecord, maxDurationSec = 30 * 86400): View {
   return {
     type: 'modal',
     callback_id: EDIT_MODAL,
-    private_metadata: JSON.stringify(meta),
-    title: { type: 'plain_text', text: 'Edit limits' },
+    private_metadata: JSON.stringify({ grantId: g.id }),
+    title: { type: 'plain_text', text: 'Edit loan' },
     submit: { type: 'plain_text', text: 'Approve' },
     close: { type: 'plain_text', text: 'Cancel' },
     blocks: [
-      context(`Approving <@${g.requesterSlackId}>'s request with these limits.`),
+      context(`Approving <@${g.requesterSlackId}>'s request with these changes.`),
       {
         type: 'input',
         block_id: EDIT_FIELDS.tokens,
-        label: { type: 'plain_text', text: 'Token budget' },
-        hint: { type: 'plain_text', text: 'Input + output tokens, e.g. 500k or 2m' },
+        label: { type: 'plain_text', text: 'Amount' },
+        hint: { type: 'plain_text', text: 'Tokens, e.g. 50k, 2m or 50000' },
         element: { type: 'plain_text_input', action_id: 'value', initial_value: formatTokens(g.budgetTokens).toLowerCase() },
       },
       {
         type: 'input',
         block_id: EDIT_FIELDS.duration,
         label: { type: 'plain_text', text: 'Duration' },
-        hint: { type: 'plain_text', text: 'From approval, e.g. 12h, 3d or 1w' },
+        hint: { type: 'plain_text', text: `From approval, e.g. 12h, 3d or 1w. At most ${formatDuration(maxDurationSec)}.` },
         element: { type: 'plain_text_input', action_id: 'value', initial_value: compactDuration(g.durationSec) },
       },
     ],

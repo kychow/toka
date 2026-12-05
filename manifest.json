@@ -1,8 +1,8 @@
 {
   "_metadata": { "major_version": 2 },
   "display_information": {
-    "name": "tokenshare",
-    "description": "Borrow a teammate's LLM key with a budget and an expiry, approved in Slack.",
+    "name": "Toka",
+    "description": "Borrow AI tokens from a teammate, approved in Slack.",
     "background_color": "#1f2933"
   },
   "features": {
@@ -11,24 +11,19 @@
       "messages_tab_enabled": true,
       "messages_tab_read_only_enabled": true
     },
-    "bot_user": { "display_name": "tokenshare", "always_online": true },
+    "bot_user": { "display_name": "Toka", "always_online": true },
     "slash_commands": [
       {
-        "command": "/borrow",
-        "description": "Ask a teammate to lend you a budgeted, expiring LLM key",
-        "usage_hint": "@owner anthropic 500k 3d",
+        "command": "/toka",
+        "description": "Join Toka, borrow tokens from a teammate, or check your loans",
+        "usage_hint": "[join | borrow @sean 50k 3d | status]",
         "should_escape": true
-      },
-      {
-        "command": "/tokens",
-        "description": "Keys you've lent and borrowed",
-        "should_escape": false
       }
     ]
   },
   "oauth_config": {
     "scopes": {
-      "bot": ["commands", "chat:write", "im:write", "users:read", "dnd:read"]
+      "bot": ["commands", "chat:write", "im:write", "users:read"]
     }
   },
   "settings": {
