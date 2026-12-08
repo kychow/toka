@@ -1,0 +1,17 @@
+{
+  "name": "@tokenshare/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run --root .. e2e"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.3.16",
+    "@slack/bolt": "^5.2.0",
+    "@tokenshare/db": "workspace:*",
+    "@tokenshare/mock-llm": "workspace:*",
+    "@tokenshare/proxy": "workspace:*",
+    "@tokenshare/slack-app": "workspace:*"
+  }
+}

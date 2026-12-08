@@ -1,0 +1,15 @@
+{
+  "token": "verification-token",
+  "team_id": "T0CPK1H2R6G",
+  "team_domain": "toka",
+  "channel_id": "C0GENERAL",
+  "channel_name": "general",
+  "user_id": "UREQ",
+  "user_name": "karena",
+  "command": "/toka",
+  "text": "join",
+  "api_app_id": "A0TOKA",
+  "is_enterprise_install": "false",
+  "response_url": "{{RESPONSE_URL}}",
+  "trigger_id": "1700000000.666.fff"
+}

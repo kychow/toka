@@ -1,4 +1,4 @@
-# Phase 0: Postgres only so far. LiteLLM and mock-llm join when workstreams A and E land.
+# Optional Postgres for Toka. Without DATABASE_URL, Toka keeps its data with PGlite in ./data instead.
 services:
   postgres:
     image: postgres:16
