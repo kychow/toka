@@ -8,6 +8,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "check:claude-code": "tsx scripts/claude-code-check.ts",
+    "test:flow": "tsx scripts/flow.ts",
+    "test:pair": "tsx scripts/flow.ts --approve-in-slack",
     "dev": "pnpm --filter @tokenshare/toka dev",
     "start": "pnpm --filter @tokenshare/toka start",
     "dev:mock": "pnpm --filter @tokenshare/mock-llm dev",

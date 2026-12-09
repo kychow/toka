@@ -3,6 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { PgStore, migrate } from '@tokenshare/db';
 import { startMockLlm, type MockLlm } from '@tokenshare/mock-llm';
 import { createProxy, type Proxy } from '@tokenshare/proxy';
+import { createAdminRoutes } from '../../services/toka/src/admin.ts';
 import { createSlackApp, type SlackApp } from '../../services/slack-app/src/app.ts';
 import { FakeSlackApi } from '../../services/slack-app/test/fake-slack-api.ts';
 
@@ -30,8 +31,11 @@ export type Stack = {
   close(): Promise<void>;
 };
 
-/** Mock LLM, proxy, real Bolt app and fake Slack API sharing one PGlite-backed store, wired like the real entry. */
-export async function startStack(start: Date): Promise<Stack> {
+/**
+ * Mock LLM, proxy, real Bolt app and fake Slack API sharing one PGlite-backed store, wired like the real entry.
+ * With `adminToken`, the proxy also serves the test-mode admin API.
+ */
+export async function startStack(start: Date, opts: { adminToken?: string } = {}): Promise<Stack> {
   const db = new PGlite();
   await migrate(db);
   const store = new PgStore(db);
@@ -44,6 +48,7 @@ export async function startStack(start: Date): Promise<Stack> {
   const acks: unknown[] = [];
 
   let slackApp: SlackApp | undefined;
+  let admin: ReturnType<typeof createAdminRoutes> | undefined;
   const proxy = createProxy({
     store,
     upstreamUrl: mock.url,
@@ -54,6 +59,9 @@ export async function startStack(start: Date): Promise<Stack> {
     log: (m) => logs.push(m),
     onJoined: (slackId, firstTime) => slackApp!.onJoined(slackId, firstTime),
     displayName: (slackId) => slackApp!.displayName(slackId),
+    ...(opts.adminToken
+      ? { extraRoutes: (req, res, path) => (admin ??= createAdminRoutes({ store, slackApp: slackApp!, token: opts.adminToken!, log: (m) => logs.push(m) }))(req, res, path) }
+      : {}),
   });
   const { url: proxyUrl } = await proxy.listen(0);
 
