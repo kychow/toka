@@ -1,6 +1,9 @@
 # Driving Toka with curl
 
-Copy-paste commands for every route, for testing by hand. They assume test mode on one computer:
+Copy-paste commands for every route, for testing by hand. To run all of them and check the answers in
+one go, use `pnpm test:flow` (or `pnpm test:pair` with a teammate); see [testing.md](testing.md).
+
+They assume test mode on one computer:
 
 ```bash
 pnpm dev:mock   # fake Anthropic server on :9000
