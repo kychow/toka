@@ -81,7 +81,7 @@ export function createSlackApp(deps: SlackAppDeps): SlackApp {
     return r.ok ? ui.asked(r.grant) : r.error;
   }
 
-  app.command('/toka', async ({ command, ack, respond, client }) => {
+  app.command(/^\/toka(-[\w-]+)?$/, async ({ command, ack, respond, client }) => {
     await ack();
     const sub = parseSubcommand(command.text);
     switch (sub.name) {
