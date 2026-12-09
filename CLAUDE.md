@@ -39,3 +39,4 @@ are kept as they were but nothing uses them now.
 - `pnpm dev:all` runs both
 - Settings come from the repo-root `.env`; see `.env.example`
 - curl recipes for every route: docs/curl.md
+- `pnpm test:flow` runs all of them against the running stack; `pnpm test:pair` waits for a teammate to approve in Slack (docs/testing.md)

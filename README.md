@@ -11,6 +11,7 @@ DM, and borrowers never see the lender's key.
 - [docs/user-flow.md](docs/user-flow.md): what people see and do
 - [docs/technical.md](docs/technical.md): how it works
 - [docs/curl.md](docs/curl.md): copy-paste curl commands for every route
+- [docs/testing.md](docs/testing.md): test the whole flow with one command, alone (`pnpm test:flow`) or with a teammate (`pnpm test:pair`)
 
 ## How it fits together
 
