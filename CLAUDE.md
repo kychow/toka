@@ -18,6 +18,8 @@ Where this file and those docs disagree, the docs win.
 - Keep packages/db/migrations/001_init.sql as the only migration.
 - Run `pnpm typecheck` and `pnpm test` before saying you're done.
 - Small commits with clear messages. Don't merge to main.
+- No merge commits; always rebase. Use `git pull --rebase`, rebase a branch
+  onto main instead of merging main into it, and land PRs with rebase-merge.
 
 ## Layout
 - packages/contracts  zod schemas + types (Grant = a loan)
